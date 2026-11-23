@@ -1,0 +1,6 @@
+repo,language,domain
+antonblanchard/microwatt,vhdl,RTL design and IP
+chipsalliance/chisel,scala,Hardware DSLs and generators
+llvm/circt,cpp,EDA software
+verilator/verilator,cpp,Simulation and verification
+yosyshq/yosys,cpp,EDA software

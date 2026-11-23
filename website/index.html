@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OriGent — Open-Source Hardware Engineering Agents</title>
+  <meta name="description" content="OriGent: Post-Training Hardware Engineering Agents through Scalable Environment Synthesis. Open-weight 35B-A3B MoE models, SFT trajectories, Harbor RL/SFT task suites, and full training & evaluation telemetry." />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="chart-tooltip" class="chart-tooltip" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <div class="nav-inner">
+      <a class="brand" href="#top">
+        <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M4.6 2.6H8.2C13.8 2.6 17.2 5.8 19.2 10.7H22.4V13.3H19.2C17.2 18.2 13.8 21.4 8.2 21.4H4.6Q5.4 19.7 5.9 18H1.6V15.6H6.48Q7.12 12 6.48 8.4H1.6V6H5.9Q5.4 4.3 4.6 2.6ZM15.5 12A3.2 3.2 0 1 0 9.1 12A3.2 3.2 0 1 0 15.5 12Z" />
+        </svg>
+        <span>OriGent</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="#eval">Results</a>
+        <a href="#sft-curves">SFT training</a>
+        <a href="#rl-curves">RL training</a>
+        <a href="#resources">Resources</a>
+        <a href="#quickstart">Quick start</a>
+      </nav>
+    </div>
+  </header>
+
+  <section id="top" class="hero">
+    <div class="container">
+      <h1>OriGent: Post-Training Hardware Engineering Agents through Scalable Environment Synthesis</h1>
+      <p class="hero-sub">
+        OriGent turns Qwen3.6-35B-A3B into an agent for repository-level hardware engineering, with long-context SFT and online GRPO on containerized tasks synthesized from 90 hardware repositories.
+      </p>
+
+      <figure class="result">
+        <figcaption class="result-caption">
+          Solve rate on HWE-Bench v1.1: 417 tasks from 6 repositories that never appear in training. SFT and RL are 3-run means.
+        </figcaption>
+        <div class="result-row">
+          <div class="result-plot">
+            <div class="result-labels" aria-hidden="true">
+              <span style="left:0"><i class="swatch" style="background:var(--base)"></i>Qwen3.6-35B-A3B base <b>40.8%</b></span>
+              <span style="left:40.8%"><i class="swatch" style="background:var(--sft)"></i>SFT <b>+26.0 pp</b></span>
+              <span style="left:66.8%"><i class="swatch" style="background:var(--rl)"></i>RL <b>+7.4 pp</b></span>
+            </div>
+            <div class="result-bar" role="img" aria-label="Base model 40.8%, plus 26.0 points from SFT, plus 7.4 points from RL, reaching 74.2%">
+              <span class="seg seg-base" style="left:0;width:40.8%"></span>
+              <span class="seg seg-sft" style="left:40.8%;width:26%"></span>
+              <span class="seg seg-rl" style="left:66.8%;width:7.4%"></span>
+            </div>
+            <div class="result-axis" aria-hidden="true">
+              <span style="left:0">0</span>
+              <span style="left:25%">25</span>
+              <span style="left:50%">50</span>
+              <span style="left:75%">75</span>
+              <span style="left:100%">100%</span>
+            </div>
+          </div>
+          <div class="result-total">
+            <div class="result-num">74.2%</div>
+            <div class="result-note">OriGent-RL, 309.3 of 417 solved</div>
+          </div>
+        </div>
+      </figure>
+    </div>
+  </section>
+
+  <section id="eval" class="section">
+    <div class="container">
+      <div class="section-header">
+        <h2>Results on HWE-Bench v1.1</h2>
+        <p class="section-desc">
+          All models run in isolated Harbor containers with a 6-hour budget per task. OriGent and Qwen3.6-35B-A3B run under OpenCode <span class="mono">1.18.22</span> (256K context, 64K max output; 3-run means for OriGent-SFT and OriGent-RL); frontier baselines use their native harnesses.
+        </p>
+      </div>
+
+      <div class="grid-asymmetric">
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">Overall solve rate</h3>
+          </div>
+          <div id="chart-leaderboard" class="chart-wrap"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">Solve rate by repository</h3>
+            <div class="legend">
+              <span class="legend-item"><span class="swatch" style="background:var(--base)"></span>Base</span>
+              <span class="legend-item"><span class="swatch" style="background:var(--sft)"></span>SFT</span>
+              <span class="legend-item"><span class="swatch" style="background:var(--rl)"></span>RL</span>
+            </div>
+          </div>
+          <div id="chart-per-repo" class="chart-wrap"></div>
+        </div>
+      </div>
+
+      <details class="card card-table table-details">
+        <summary class="card-head">
+          <h3 class="card-title">Solved counts by repository</h3>
+          <span class="details-toggle"><span class="when-closed">Show table</span><span class="when-open">Hide table</span></span>
+        </summary>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Repository</th>
+                <th class="num">Tasks</th>
+                <th class="num">Base</th>
+                <th class="num">OriGent-SFT</th>
+                <th class="num">OriGent-RL</th>
+                <th class="num">RL over base (pp)</th>
+                <th class="num">RL over SFT (pp)</th>
+              </tr>
+            </thead>
+            <tbody id="per-repo-tbody"></tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <section id="sft-curves" class="section">
+    <div class="container">
+      <div class="section-header">
+        <h2>Long-context SFT</h2>
+        <p class="section-desc">
+          OriGent-SFT is trained from Qwen3.6-35B-A3B on 8,447 verified hardware engineering tasks (9,060 segments, 475,755 supervised assistant turns) for 3 epochs at batch size 32, with a cosine LR schedule from 1e-5 to 1e-6. Training uses a 256K context, masks loss on assistant turns with over 8K reasoning tokens, and supervises context-compaction summaries.
+        </p>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">Training loss</h3>
+          </div>
+          <div id="chart-sft-loss" class="chart-wrap"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">Gradient norm</h3>
+          </div>
+          <div id="chart-sft-grad" class="chart-wrap"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="rl-curves" class="section">
+    <div class="container">
+      <div class="section-header">
+        <h2>Online RL with GRPO</h2>
+        <p class="section-desc">
+          Synchronous GRPO from OriGent-SFT on 2,163 tasks from 23 held-out repositories: 64 mixed groups of 8 rollouts per step, constant 1e-6 LR, no KL/entropy term or std normalization, and binary reward requiring both <span class="mono">target.sh</span> and <span class="mono">regression.sh</span> to pass. TITO, R&sup3; and frozen MoE routers keep training and rollout aligned.
+        </p>
+      </div>
+
+      <div class="stack">
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">HWE-Bench v1.1 score during GRPO training</h3>
+            <div class="legend">
+              <span class="legend-item"><span class="swatch-line" style="background:var(--rl)"></span>3-run mean</span>
+              <span class="legend-item"><span class="swatch" style="background:rgba(22,79,54,0.18)"></span>Min to max</span>
+              <span class="legend-item"><span class="swatch-line dashed" style="color:var(--sft)"></span>SFT start, 66.8%</span>
+            </div>
+          </div>
+          <div id="chart-hwe-rl-curve" class="chart-wrap"></div>
+          <p class="chart-note">OriGent-SFT (step 0) and 17 RL checkpoints, each run three times on all 417 tasks. Steps count completed GRPO updates, so OriGent-RL is the checkpoint after update 51.</p>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">Training pass@1 gain across epochs</h3>
+            <div class="legend">
+              <span class="legend-item"><span class="swatch-line" style="background:var(--rl)"></span>Gain over epoch 0</span>
+              <span class="legend-item"><span class="swatch-line" style="background:var(--sft)"></span>Gain over epoch 1</span>
+              <span class="legend-item"><span class="swatch" style="background:rgba(22,79,54,0.18)"></span>&plusmn;1 standard error</span>
+            </div>
+          </div>
+          <div id="chart-epoch-series" class="chart-wrap"></div>
+          <p class="chart-note">Same-task pass@1 change relative to earlier epochs (5-rollout pooled window). Across the 1,000 tasks completed in all three epochs, pass@1 rises from 65.7% to 67.1% to 69.2%.</p>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h3 class="card-title">Policy entropy</h3>
+            </div>
+            <div id="chart-rl-entropy" class="chart-wrap"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3 class="card-title">Mismatch &amp; grad norm</h3>
+              <div class="chip-group" role="group" aria-label="Metric shown">
+                <button class="chip active" data-rl-stab="kl">KL</button>
+                <button class="chip" data-rl-stab="gap">Log-prob</button>
+                <button class="chip" data-rl-stab="outband">Out-of-band</button>
+                <button class="chip" data-rl-stab="grad">Grad norm</button>
+              </div>
+            </div>
+            <div id="chart-rl-stability" class="chart-wrap"></div>
+            <p class="chart-note">Steady-state KL stays near 0.0012, with only 0.63% of tokens outside a [0.8, 1.25] train/rollout probability ratio. The four marked spikes stem from occasional NaN logits in inference; the released training code automatically filters out such groups.</p>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3 class="card-title">Agent behaviour</h3>
+              <div class="chip-group" role="group" aria-label="Metric shown">
+                <button class="chip active" data-traj="turns">Turns</button>
+                <button class="chip" data-traj="tools">Tools</button>
+                <button class="chip" data-traj="tokens">Tokens</button>
+                <button class="chip" data-traj="compactions">Compactions</button>
+                <button class="chip" data-traj="unfinished">Unfinished</button>
+              </div>
+            </div>
+            <div id="traj-legend" class="legend chart-legend"></div>
+            <div id="chart-rl-traj" class="chart-wrap"></div>
+            <p class="chart-note">Measured over the 512 training trajectories per step. From the first to the last five steps, mean turns rise from 241 to 293, tool calls from 279 to 368, and cumulative output from 149K to 205K tokens.</p>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3 class="card-title">Eval tokens on HWE-Bench</h3>
+              <div class="chip-group" role="group" aria-label="Metric shown">
+                <button class="chip active" data-eval-tok="overall">Overall</button>
+                <button class="chip" data-eval-tok="outcome">By outcome</button>
+              </div>
+            </div>
+            <div id="eval-tok-legend" class="legend chart-legend"></div>
+            <div id="chart-eval-tokens" class="chart-wrap"></div>
+            <p class="chart-note">Per-task output tokens across 3 runs per checkpoint. Both solved (66K to 143K) and unsolved (119K to 298K) tasks expand; later checkpoints hit the 6-hour limit more often, understating their means.</p>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3 class="card-title">Dynamic filtering</h3>
+              <div class="chip-group" role="group" aria-label="Metric shown">
+                <button class="chip active" data-infra-mode="rate">Infra drops</button>
+                <button class="chip" data-infra-mode="groups">Group counts</button>
+              </div>
+            </div>
+            <div id="infra-legend" class="legend chart-legend"></div>
+            <div id="chart-rl-infra" class="chart-wrap"></div>
+            <p class="chart-note">Each step keeps 64 mixed groups (1&ndash;7 of 8 solved) and drops all-pass (median 21), all-fail (5), and infra-dropped (8; median 7.8% of completed groups) groups.</p>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3 class="card-title">Wall-clock time</h3>
+            </div>
+            <div class="legend chart-legend">
+              <span class="legend-item"><span class="swatch-line" style="background:var(--rl)"></span>Rollout</span>
+              <span class="legend-item"><span class="swatch-line" style="background:var(--gold)"></span>Training</span>
+              <span class="legend-item"><span class="swatch-line dashed" style="color:var(--other)"></span>Weight sync and saving</span>
+            </div>
+            <div id="chart-rl-time" class="chart-wrap"></div>
+            <p class="chart-note">Rollout (sandboxes plus grading; 96.7% prefix cache hit) shares 64 H100 GPUs with training (23.7% MFU). The 51 steps took 368.6 hours (~23,600 GPU-hours); the step 11&ndash;12 spike cleared after the step 13 GC fix.</p>
+          </div>
+        </div>
+      </div>
+
+      <details class="card card-table table-details">
+        <summary class="card-head">
+          <h3 class="card-title">Training run log (5 events)</h3>
+          <span class="details-toggle"><span class="when-closed">Show log</span><span class="when-open">Hide log</span></span>
+        </summary>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Step</th>
+                <th>Event</th>
+                <th>Details</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="mono">5, 8, 40, 44</td>
+                <td>NaN logit spikes</td>
+                <td>Occasional NaN logits in SGLang caused uniform token sampling in a few trajectories, producing the marked KL and grad-norm spikes.</td>
+              </tr>
+              <tr>
+                <td class="mono">7</td>
+                <td>THP compaction stall</td>
+                <td>Transparent huge page compaction on a memory-tight node stalled the Harbor agent server until health checks failed; restarted from the step-6 checkpoint with <span class="mono">NUMPY_MADVISE_HUGEPAGE=0</span>.</td>
+              </tr>
+              <tr>
+                <td class="mono">13</td>
+                <td>Ray GC GIL fix</td>
+                <td>Steps 11&ndash;12 slowed to 12.4 h because Ray's 10-second periodic Python GC held the GIL while driver refs kept the object store full; releasing rollout refs and raising the GC interval to 30 min restored rollout time to ~5.8 h.</td>
+              </tr>
+              <tr>
+                <td class="mono">45</td>
+                <td>Host OOM restart</td>
+                <td>One rollout node exhausted host memory during the step-45 rollout; resumed cleanly from the step-44 checkpoint.</td>
+              </tr>
+              <tr>
+                <td class="mono">51</td>
+                <td>NaN-group filter</td>
+                <td>Four groups with uniform-sampling trajectories were caught, dropped, and step 51 was rerun from the step-50 checkpoint; this filter is enabled in the released code.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <section id="resources" class="section">
+    <div class="container">
+      <div class="section-header">
+        <h2>Models, data, and code</h2>
+        <p class="section-desc">All weights, datasets, container images, and code are released under Apache-2.0.</p>
+      </div>
+
+      <div class="card card-table">
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Repository</th>
+                <th>Type</th>
+                <th>Contents</th>
+                <th>Format</th>
+                <th class="num">Size</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="mono">OriGent-RL</td>
+                <td>Model</td>
+                <td>35B-A3B MoE, 74.2% on HWE-Bench v1.1</td>
+                <td>HF BF16, 34 safetensors shards of 2 GiB</td>
+                <td class="num">67 GB</td>
+              </tr>
+              <tr>
+                <td class="mono">OriGent-SFT</td>
+                <td>Model</td>
+                <td>35B-A3B MoE, 66.8% on HWE-Bench v1.1</td>
+                <td>HF BF16, 34 safetensors shards of 2 GiB</td>
+                <td class="num">67 GB</td>
+              </tr>
+              <tr>
+                <td class="mono">OriGent-SFT-Data</td>
+                <td>Dataset</td>
+                <td>8,447 sanitized trajectories (9,060 segments, 61 repos) and 8,861 Harbor tasks (62 repos)</td>
+                <td>17 JSONL shards (<span class="mono">trajectories/</span>) + Harbor v1.3 (<span class="mono">tasks/</span>)</td>
+                <td class="num">3.7 GB</td>
+              </tr>
+              <tr>
+                <td class="mono">OriGent-RL-Data</td>
+                <td>Dataset</td>
+                <td>2,163 Harbor tasks (23 repos) and 2,159 deduplicated container images (9,218 blobs)</td>
+                <td>Harbor v1.3 (<span class="mono">tasks/</span>) + OCI 1.1 <span class="mono">tar+zstd</span> (<span class="mono">images/</span>)</td>
+                <td class="num">707 GiB</td>
+              </tr>
+              <tr>
+                <td class="mono">origent</td>
+                <td>Code</td>
+                <td>90 repository templates (148 profiles), SFT and RL training, evaluation, OCI CLI</td>
+                <td>Git repository</td>
+                <td class="num">2.7 MB</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="quickstart" class="section">
+    <div class="container">
+      <div class="section-header">
+        <h2>Quick start</h2>
+        <p class="section-desc">
+          The public codebase has been sanitized and partially adapted from our internal training runtime, so exact behavior may differ and some scripts may require minor adjustments for your cluster.
+        </p>
+      </div>
+
+      <div class="code-card">
+        <div class="code-bar">
+          <div class="code-tabs" role="group" aria-label="Snippet">
+            <button class="code-tab active" data-tab="sglang">SGLang</button>
+            <button class="code-tab" data-tab="vllm">vLLM</button>
+            <button class="code-tab" data-tab="sft">SFT training</button>
+            <button class="code-tab" data-tab="rl">Online GRPO</button>
+            <button class="code-tab" data-tab="bibtex">BibTeX</button>
+          </div>
+          <button id="copy-code-btn" class="copy-btn">Copy</button>
+        </div>
+        <pre id="quickstart-code" class="code-body"></pre>
+      </div>
+    </div>
+  </section>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>OriGent: Post-Training Hardware Engineering Agents through Scalable Environment Synthesis</div>
+      <div>Apache-2.0</div>
+    </div>
+  </footer>
+
+  <script src="data/metrics.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

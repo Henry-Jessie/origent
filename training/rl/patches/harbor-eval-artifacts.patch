@@ -1,0 +1,278 @@
+diff --git a/agent_server/models.py b/agent_server/models.py
+index bc42256..cd4bc83 100644
+--- a/agent_server/models.py
++++ b/agent_server/models.py
+@@ -10,6 +10,7 @@ class RunRequest(BaseModel):
+     model: str
+     sampling_params: dict[str, Any] = {}
+     api_key: str = "dummy"
++    agent_config: dict[str, Any] | None = None
+ 
+     instance_id: str = ""
+     agent_name: str = "mini-swe-agent"
+@@ -24,6 +25,8 @@ class RunResponse(BaseModel):
+     exit_status: str = ""
+     agent_metrics: dict[str, Any] = {}
+     eval_report: dict[str, Any] = {}
++    trial_dir: str | None = None
++    error: dict[str, Any] | None = None
+ 
+ 
+ class FlushRequest(BaseModel):
+diff --git a/agent_server/results.py b/agent_server/results.py
+index 0d37ec6..be4c50b 100644
+--- a/agent_server/results.py
++++ b/agent_server/results.py
+@@ -122,4 +122,5 @@ def _error_response(exit_status: str) -> dict[str, Any]:
+         "exit_status": exit_status,
+         "agent_metrics": {},
+         "eval_report": {},
++        "error": {"type": exit_status, "message": exit_status},
+     }
+diff --git a/agent_server/trial_runner.py b/agent_server/trial_runner.py
+index 18ab764..b006e30 100644
+--- a/agent_server/trial_runner.py
++++ b/agent_server/trial_runner.py
+@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
+ 
+ _HOST_PROCESS_AGENTS = {"terminus-2", "terminus-1", "terminus"}
+ _CLAUDE_CODE_AGENT = "claude-code"
++_OPENCODE_AGENT = "opencode"
+ 
+ _SAFE_INSTANCE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+ 
+@@ -93,6 +94,84 @@ def _agent_connection_config(
+             env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = max_output_tokens
+         return kwargs, env
+ 
++    if request.agent_name == _OPENCODE_AGENT:
++        if request.agent_config is not None:
++            return request.agent_config["kwargs"], {
++                **request.agent_config["env"],
++                "OPENAI_API_KEY": request.api_key,
++                "OPENAI_API_BASE": request.base_url,
++                "OPENAI_BASE_URL": request.base_url,
++                "OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX": str(
++                    request.sampling_params["max_tokens"]
++                ),
++                "OPENCODE_MODELS_PATH": "/opt/opencode/models.json",
++                "OPENCODE_DISABLE_MODELS_FETCH": "1",
++            }
++        provider_id, model_id = request.model.split("/", 1)
++        context_limit = request.max_seq_len or int(
++            os.getenv("AGENT_MAX_INPUT_TOKENS", "65536")
++        )
++        output_limit = int(request.sampling_params.get("max_tokens", os.getenv("AGENT_MAX_OUTPUT_TOKENS", "8192")))
++        sampling = {key: request.sampling_params[key]
++                    for key in ("temperature", "top_p", "top_k")
++                    if key in request.sampling_params}
++        enable_compaction = _env_flag("AGENT_ENABLE_COMPACTION")
++        compaction = {"auto": enable_compaction}
++        disabled_agents = ["title", "summary", "general", "explore", "scout"]
++        if enable_compaction:
++            compaction.update(
++                {
++                    "prune": False,
++                    "reserved": int(
++                        os.getenv("AGENT_COMPACTION_RESERVED_TOKENS", str(output_limit))
++                    ),
++                }
++            )
++        else:
++            disabled_agents.append("compaction")
++        kwargs = {
++            "opencode_config": {
++                "autoupdate": False,
++                "share": "disabled",
++                "enabled_providers": [provider_id],
++                "model": request.model,
++                "small_model": request.model,
++                "default_agent": "build",
++                "compaction": compaction,
++                "agent": {
++                    **{name: {"disable": True} for name in disabled_agents},
++                    "build": sampling,
++                    **({"compaction": sampling} if enable_compaction else {}),
++                },
++                "permission": {
++                    "task": "deny",
++                    "webfetch": "deny",
++                    "websearch": "deny",
++                    "question": "deny",
++                },
++                "provider": {
++                    provider_id: {
++                        "models": {
++                            model_id: {
++                                "limit": {
++                                    "context": context_limit,
++                                    "input": context_limit,
++                                    "output": output_limit,
++                                }
++                            }
++                        }
++                    }
++                },
++            }
++        }
++        return kwargs, {
++            "OPENAI_API_KEY": request.api_key or "dummy",
++            "OPENAI_API_BASE": request.base_url,
++            "OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX": str(output_limit),
++            "OPENCODE_MODELS_PATH": "/opt/opencode/models.json",
++            "OPENCODE_DISABLE_MODELS_FETCH": "1",
++        }
++
+     return {}, {
+         "OPENAI_API_BASE": request.base_url,
+         "OPENAI_API_KEY": request.api_key,
+@@ -119,6 +198,15 @@ def _environment_config() -> Any:
+                 f"got {raw_memory_mb!r}"
+             )
+ 
++    if import_path := os.getenv("HARBOR_ENV_IMPORT_PATH"):
++        return EnvironmentConfig(
++            import_path=import_path,
++            delete=True,
++            cpu_enforcement_policy="ignore",
++            memory_enforcement_policy="ignore",
++            override_memory_mb=override_memory_mb,
++        )
++
+     if os.getenv("HARBOR_ENV_TYPE", "docker").lower() == "daytona":
+         disk_gb = int(os.getenv("HARBOR_DAYTONA_DISK_GB", "10"))
+         auto_snap = os.getenv("HARBOR_DAYTONA_AUTO_SNAPSHOT", "1").lower() in ("1", "true", "t")
+@@ -198,6 +286,13 @@ def _discard_active_task(tracking_key: str, task: asyncio.Task) -> None:
+         _state.active_tasks.pop(tracking_key, None)
+ 
+ 
++def _maybe_resource_response(trial_dir):
++    if not os.getenv("HARBOR_ENV_IMPORT_PATH"):
++        return None
++    from sandbox_memory_guard import resource_response
++    return resource_response(trial_dir)
++
++
+ async def _run_trial(request: RunRequest) -> dict[str, Any]:
+     """Run a Harbor trial for a single task instance.
+ 
+@@ -218,6 +313,7 @@ async def _run_trial(request: RunRequest) -> dict[str, Any]:
+         )
+         return _error_response("ImportError")
+ 
++    trial = None
+     try:
+         tasks_dir = Path(
+             os.getenv("HARBOR_TASKS_DIR", "/root/harbor_tasks"),
+@@ -268,7 +364,7 @@ async def _run_trial(request: RunRequest) -> dict[str, Any]:
+         trial_cfg_extra: dict[str, Any] = {}
+         if os.getenv("HARBOR_VERIFIER_TIMEOUT_SEC"):
+             trial_cfg_extra["verifier"] = VerifierConfig(
+-                override_timeout_sec=float(os.getenv("HARBOR_VERIFIER_TIMEOUT_SEC"))
++                override_timeout_sec=float(os.getenv("HARBOR_VERIFIER_TIMEOUT_SEC")), env=json.loads(os.getenv("HARBOR_VERIFIER_ENV_JSON", "{}"))
+             )
+         # scale the environment (sandbox) build/start timeout: base build_timeout_sec
+         # x this multiplier (slow first-epoch daytona snapshot builds need headroom)
+@@ -295,11 +391,17 @@ async def _run_trial(request: RunRequest) -> dict[str, Any]:
+         )
+ 
+         trial = await Trial.create(config)
+-        # compose-project teardown is docker-only; daytona sandboxes are ephemeral
++        os.environ["HWE_RESOURCE_GUARD_MARKER"] = str(trial.paths.trial_dir / "resource-limit.json")
++        # compose-project teardown is docker-only.
+         compose_project = None
+-        if os.getenv("HARBOR_ENV_TYPE", "docker").lower() != "daytona":
++        if (
++            not os.getenv("HARBOR_ENV_IMPORT_PATH")
++            and os.getenv("HARBOR_ENV_TYPE", "docker").lower() == "docker"
++        ):
+             compose_project = _trial_compose_project(trial)
+         result = await trial.run()
++        if protected := _maybe_resource_response(trial.paths.trial_dir):
++            return protected
+ 
+         reward, eval_report = _extract_reward(result)
+         exit_status = _extract_exit_status(result)
+@@ -313,12 +415,24 @@ async def _run_trial(request: RunRequest) -> dict[str, Any]:
+             "agent_metrics": agent_metrics,
+             "eval_report": eval_report,
+             "trial_dir": str(trial.paths.trial_dir),
++            "error": ({
++                "type": result.exception_info.exception_type,
++                "message": result.exception_info.exception_message,
++                "traceback": result.exception_info.exception_traceback,
++            } if result.exception_info is not None else None),
+             "compose_project": compose_project,
+         }
+ 
+     except Exception as e:
+         logger.error(f"Harbor trial failed: {e}\n{traceback.format_exc()}")
+-        return _error_response(f"Error: {type(e).__name__}")
++        if trial is not None and (protected := _maybe_resource_response(trial.paths.trial_dir)):
++            return protected
++        return {
++            **_error_response(f"Error: {type(e).__name__}"),
++            "trial_dir": str(trial.paths.trial_dir) if trial is not None else None,
++            "error": {"type": type(e).__name__, "message": str(e),
++                      "traceback": traceback.format_exc()},
++        }
+ 
+ 
+ _WORKER_RESULT_MARKER = "[trial_worker] RESULT "
+@@ -357,6 +471,10 @@ async def run_trial_in_subprocess(request: RunRequest) -> dict[str, Any]:
+         proc.kill()
+         await proc.wait()
+         raise
++    finally:
++        if os.getenv("HARBOR_ENV_IMPORT_PATH"):
++            from sandbox_memory_guard import cleanup_worker_containers
++            await asyncio.to_thread(cleanup_worker_containers, proc.pid)
+     for line in reversed(out.decode(errors="replace").splitlines()):
+         if line.startswith(_WORKER_RESULT_MARKER):
+             result = json.loads(line[len(_WORKER_RESULT_MARKER):])
+@@ -371,7 +489,10 @@ async def run_trial_in_subprocess(request: RunRequest) -> dict[str, Any]:
+         "trial worker produced no RESULT (rc=%s)\nstderr tail:\n%s",
+         proc.returncode, err.decode(errors="replace")[-2000:],
+     )
+-    return _error_response("Error: NoResult")
++    return {**_error_response("Error: NoResult"), "error": {
++        "type": "TrialProcessError", "message": "Harbor worker returned no result",
++        "exit_code": proc.returncode, "stderr": err.decode(errors="replace")[-8000:],
++    }}
+ 
+ 
+ def _worker_main() -> None:
+diff --git a/miles_agent_server.py b/miles_agent_server.py
+index 687526d..ad827f2 100644
+--- a/miles_agent_server.py
++++ b/miles_agent_server.py
+@@ -82,9 +82,12 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+     _state.semaphore = asyncio.Semaphore(max_concurrent)
+     logger.info(f"Initialized semaphore with max_concurrent={max_concurrent}")
+     checker_task = asyncio.create_task(_health_checker_loop())
+-    # no local docker in daytona mode → skip the docker build-cache prune loop
+-    _daytona = os.getenv("HARBOR_ENV_TYPE", "docker").lower() == "daytona"
+-    prune_task = None if _daytona else asyncio.create_task(_docker_prune_loop())
++    _skip_prune = (
++        bool(os.getenv("HARBOR_ENV_IMPORT_PATH"))
++        or os.getenv("HARBOR_ENV_TYPE", "docker").lower() == "daytona"
++        or os.getenv("HARBOR_DISABLE_DOCKER_PRUNE", "0") == "1"
++    )
++    prune_task = None if _skip_prune else asyncio.create_task(_docker_prune_loop())
+     try:
+         yield
+     finally:
+@@ -388,8 +391,11 @@ def main():
+     )
+     args = parser.parse_args()
+ 
+-    # daytona runs in the cloud (no local docker) → skip the Docker Hub login guard
+-    if os.getenv("HARBOR_ENV_TYPE", "docker").lower() != "daytona":
++    uses_docker = (
++        not os.getenv("HARBOR_ENV_IMPORT_PATH")
++        and os.getenv("HARBOR_ENV_TYPE", "docker").lower() == "docker"
++    )
++    if uses_docker:
+         _check_docker_login()
+ 
+     _state.agent_timeout_sec = args.agent_timeout

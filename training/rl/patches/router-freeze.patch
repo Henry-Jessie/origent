@@ -1,0 +1,58 @@
+diff -ruN a/miles/backends/megatron_utils/model_provider.py b/miles/backends/megatron_utils/model_provider.py
+--- a/miles/backends/megatron_utils/model_provider.py
++++ b/miles/backends/megatron_utils/model_provider.py
+@@ -137,6 +137,9 @@
+     args: argparse.Namespace,
+     role: Literal["actor", "critic"] = "actor",
+ ):
++    assert not getattr(args, "freeze_moe_router", False) or not (
++        getattr(args, "custom_model_provider_path", None) or args.megatron_to_hf_mode == "bridge"
++    ), "--freeze-moe-router is implemented for the default Megatron model provider only"
+     # Support custom model provider path (similar to --custom-rm-path for reward models)
+     if getattr(args, "custom_model_provider_path", None):
+ 
+@@ -338,11 +341,27 @@
+         if post_process and role == "critic":
+             model.output_layer = LinearForLastLayer(input_size=config.hidden_size, output_size=1, config=config)
+ 
++        if getattr(args, "freeze_moe_router", False):
++            _freeze_moe_router(model)
++
+         _maybe_install_witness(args, model)
+ 
+         return model
+ 
+     return model_provider
++
++
++def _freeze_moe_router(model: GPTModel) -> None:
++    """Freeze the MoE router weights before DDP wraps the model: DDP and the Megatron optimizer skip parameters with
++    requires_grad=False, so these keep their loaded values. Routing replay (R3) is separate; it fixes which experts
++    are chosen, while the router weights still produce the combine weights."""
++    frozen = []
++    for name, param in model.named_parameters():
++        if name.endswith(".mlp.router.weight"):
++            param.requires_grad = False
++            frozen.append(name)
++    assert frozen, "--freeze-moe-router found no .mlp.router.weight in this pipeline stage"
++    logger.info("Froze %d MoE router weights (%s ... %s)", len(frozen), frozen[0], frozen[-1])
+ 
+ 
+ def _maybe_install_witness(
+diff -ruN a/miles/utils/arguments.py b/miles/utils/arguments.py
+--- a/miles/utils/arguments.py
++++ b/miles/utils/arguments.py
+@@ -2479,6 +2479,13 @@
+                 default=False,
+             )
+             parser.add_argument(
++                "--freeze-moe-router",
++                action="store_true",
++                default=False,
++                help="Build MoE router weights with requires_grad=False, so DDP gives them no gradient buffer and "
++                "the optimizer (weight decay included) never touches them. Default Megatron model provider only.",
++            )
++            parser.add_argument(
+                 "--custom-megatron-init-path",
+                 type=str,
+                 default=None,

@@ -1,0 +1,4 @@
+interface:
+  display_name: "HWE-Bench SFT Repo Template"
+  short_description: "Build and validate HWE-Bench repository profiles"
+  default_prompt: "Use $repo-template to build and smoke-validate a repository profile for selected HWE-Bench SFT candidates."

@@ -1,0 +1,975 @@
+diff --git a/miles/backends/megatron_utils/adam_step.py b/miles/backends/megatron_utils/adam_step.py
+new file mode 100644
+index 0000000..e957e4b
+--- /dev/null
++++ b/miles/backends/megatron_utils/adam_step.py
+@@ -0,0 +1,22 @@
++"""Set Adam's update count on the CPU-offloaded optimizer, for use right after a checkpoint load.
++
++With --optimizer-cpu-offload, Megatron's dp_reshardable load first restores the step saved in the param groups, then
++DistributedOptimizer._set_main_param_and_optimizer_states writes every per-parameter state key back, step included,
++using the tensor left by the pre-load dummy step. A resumed run therefore restarts bias correction at step 1 while
++keeping the full exp_avg and exp_avg_sq history, and the checkpoints it saves carry the reset count.
++"""
++
++import torch
++from megatron.core.optimizer import CPUAdam
++from megatron.core.optimizer.cpu_offloading import HybridDeviceOptimizer
++
++
++def set_adam_step(optimizer, step: int) -> None:
++    for distributed in optimizer.chained_optimizers:
++        hybrid = distributed.optimizer
++        assert isinstance(hybrid, HybridDeviceOptimizer), type(hybrid).__name__
++        for adam in hybrid.sub_optimizers:
++            assert isinstance(adam, CPUAdam), type(adam).__name__
++            for state in adam.state.values():
++                # One tensor per state: Adam increments it in place.
++                state["step"] = torch.tensor(float(step), dtype=torch.float32)
+diff --git a/miles/backends/megatron_utils/model.py b/miles/backends/megatron_utils/model.py
+index d056435..083e560 100644
+--- a/miles/backends/megatron_utils/model.py
++++ b/miles/backends/megatron_utils/model.py
+@@ -25,6 +25,7 @@ from megatron.core.utils import get_model_config
+ from megatron.training.global_vars import get_args
+ from megatron.training.training import get_model
+ 
++from miles.backends.megatron_utils.adam_step import set_adam_step
+ from miles.backends.megatron_utils.ft.indep_dp import allreduce_grads_and_losses_across_replicas
+ from miles.backends.megatron_utils.ft.types import TrainStepOutcome
+ from miles.backends.megatron_utils.local_weight_checksum import dump_local_weight_checksums
+@@ -508,6 +509,7 @@ def train_one_step(
+                 "witness_ids",
+                 "opd_reverse_kl",
+                 "rollout_mask_sums",
++                "prompt_mask_sums",
+             ],
+             args.data_pad_size_multiplier,
+             args.qkv_format,
+@@ -991,4 +993,13 @@ def initialize_model_and_optimizer(
+     if opt_param_scheduler is not None and not (args.use_checkpoint_opt_param_scheduler and iteration > 0):
+         opt_param_scheduler.step(increment=iteration * args.global_batch_size)
+ 
++    # The load leaves Adam's update count reset (adam_step.py); the restored scheduler has advanced by
++    # global_batch_size per update.
++    if optimizer is not None and args.use_checkpoint_opt_param_scheduler and iteration > 0:
++        assert opt_param_scheduler.num_steps % args.global_batch_size == 0, opt_param_scheduler.num_steps
++        updates = opt_param_scheduler.num_steps // args.global_batch_size
++        set_adam_step(optimizer, updates)
++        if is_first_replica_megatron_main_rank():
++            logger.info(f"Adam step set to {updates} from the restored scheduler")
++
+     return model, optimizer, opt_param_scheduler, iteration
+diff --git a/miles/backends/megatron_utils/model_provider.py b/miles/backends/megatron_utils/model_provider.py
+index 4883678..f804e75 100644
+--- a/miles/backends/megatron_utils/model_provider.py
++++ b/miles/backends/megatron_utils/model_provider.py
+@@ -137,6 +137,9 @@ def get_model_provider_func(
+     args: argparse.Namespace,
+     role: Literal["actor", "critic"] = "actor",
+ ):
++    assert not getattr(args, "freeze_moe_router", False) or not (
++        getattr(args, "custom_model_provider_path", None) or args.megatron_to_hf_mode == "bridge"
++    ), "--freeze-moe-router is implemented for the default Megatron model provider only"
+     # Support custom model provider path (similar to --custom-rm-path for reward models)
+     if getattr(args, "custom_model_provider_path", None):
+ 
+@@ -338,6 +341,9 @@ def get_model_provider_func(
+         if post_process and role == "critic":
+             model.output_layer = LinearForLastLayer(input_size=config.hidden_size, output_size=1, config=config)
+ 
++        if getattr(args, "freeze_moe_router", False):
++            _freeze_moe_router(model)
++
+         _maybe_install_witness(args, model)
+ 
+         return model
+@@ -345,6 +351,19 @@ def get_model_provider_func(
+     return model_provider
+ 
+ 
++def _freeze_moe_router(model: GPTModel) -> None:
++    """Freeze the MoE router weights before DDP wraps the model: DDP and the Megatron optimizer skip parameters with
++    requires_grad=False, so these keep their loaded values. Routing replay (R3) is separate; it fixes which experts
++    are chosen, while the router weights still produce the combine weights."""
++    frozen = []
++    for name, param in model.named_parameters():
++        if name.endswith(".mlp.router.weight"):
++            param.requires_grad = False
++            frozen.append(name)
++    assert frozen, "--freeze-moe-router found no .mlp.router.weight in this pipeline stage"
++    logger.info("Froze %d MoE router weights (%s ... %s)", len(frozen), frozen[0], frozen[-1])
++
++
+ def _maybe_install_witness(
+     args: argparse.Namespace,
+     model: GPTModel,
+diff --git a/miles/backends/megatron_utils/parallel.py b/miles/backends/megatron_utils/parallel.py
+index fc9fc3d..11dfd9d 100644
+--- a/miles/backends/megatron_utils/parallel.py
++++ b/miles/backends/megatron_utils/parallel.py
+@@ -98,6 +98,7 @@ def get_packed_seq_params(batch: dict[str, torch.Tensor], args: Namespace) -> Pa
+             max_seqlen_kv=batch["max_seqlen"],
+             qkv_format="thd",
+         )
++        packed_seq_params.cu_seqlens_q_cpu = batch["cu_seqlens_cpu"]
+         batch["packed_seq_params"] = packed_seq_params
+         return packed_seq_params
+     else:
+diff --git a/miles/backends/training_utils/cp_utils.py b/miles/backends/training_utils/cp_utils.py
+index f43767d..8c5850f 100644
+--- a/miles/backends/training_utils/cp_utils.py
++++ b/miles/backends/training_utils/cp_utils.py
+@@ -472,7 +472,9 @@ def assemble_log_prob_from_cp(
+     return out
+ 
+ 
+-def build_gdn_cp_context(module: nn.Module, cu_seqlens: torch.Tensor, device: torch.device):
++def build_gdn_cp_context(
++    module: nn.Module, cu_seqlens: torch.Tensor, device: torch.device, cu_seqlens_cpu: torch.Tensor | None = None
++):
+     """Build fla CP context for a GatedDeltaNet module from packed sequence boundaries.
+ 
+     Args:
+@@ -496,4 +498,5 @@ def build_gdn_cp_context(module: nn.Module, cu_seqlens: torch.Tensor, device: to
+         cu_seqlens=cu_seqlens.to(device=device, dtype=torch.int32),
+         group=cp_group,
+         conv1d_kernel_size=module.conv_kernel_size,
++        cu_seqlens_cpu=cu_seqlens_cpu,
+     )
+diff --git a/miles/backends/training_utils/data.py b/miles/backends/training_utils/data.py
+index 0716074..b2bdd98 100644
+--- a/miles/backends/training_utils/data.py
++++ b/miles/backends/training_utils/data.py
+@@ -53,10 +53,11 @@ def get_rollout_data(
+     rollout_data["loss_masks"] = [
+         torch.tensor(t, dtype=torch.int, device=torch.cuda.current_device()) for t in rollout_data["loss_masks"]
+     ]
+-    if "rollout_mask_sums" in rollout_data:
+-        rollout_data["rollout_mask_sums"] = torch.tensor(
+-            rollout_data["rollout_mask_sums"], dtype=torch.float32, device=torch.cuda.current_device()
+-        )
++    for key in ("rollout_mask_sums", "prompt_mask_sums"):
++        if key in rollout_data:
++            rollout_data[key] = torch.tensor(
++                rollout_data[key], dtype=torch.float32, device=torch.cuda.current_device()
++            )
+     if args.enable_witness:
+         seq_witness_ids = rollout_data.pop("seq_witness_ids")
+         rollout_data["witness_ids"] = [
+@@ -262,7 +263,8 @@ def get_batch(
+                 tokens = F.pad(tokens, (0, pad), value=pad_token_id)
+                 cu_seqlens_list.append(cu_seqlens_list[-1] + pad)
+ 
+-            cu_seqlens = torch.tensor(cu_seqlens_list, dtype=torch.int, device=torch.cuda.current_device())
++            cu_seqlens_cpu = torch.tensor(cu_seqlens_list, dtype=torch.int)
++            cu_seqlens = cu_seqlens_cpu.to(device=torch.cuda.current_device(), non_blocking=True)
+             tokens = tokens.chunk(cp_size, dim=0)[cp_rank]
+         else:
+             tokens = [slice_with_cp(t, pad_token_id, qkv_format) for t in tokens]
+@@ -281,13 +283,15 @@ def get_batch(
+                 cu_seqlens.append(cu_seqlens[-1] + pad)
+ 
+             # thd requires the cu_seqlens to be of the origin length
+-            cu_seqlens = torch.tensor(cu_seqlens, dtype=torch.int).cuda() * cp_size
++            cu_seqlens_cpu = torch.tensor(cu_seqlens, dtype=torch.int) * cp_size
++            cu_seqlens = cu_seqlens_cpu.to(device=torch.cuda.current_device(), non_blocking=True)
+ 
+-        max_seqlen = (cu_seqlens[1:] - cu_seqlens[:-1]).max().item()
++        max_seqlen = (cu_seqlens_cpu[1:] - cu_seqlens_cpu[:-1]).max().item()
+ 
+         tokens = tokens.unsqueeze(0)
+ 
+         batch["cu_seqlens"] = cu_seqlens
++        batch["cu_seqlens_cpu"] = cu_seqlens_cpu
+         batch["max_seqlen"] = max_seqlen
+     else:
+         raise ValueError(f"Unsupported qkv_format: {qkv_format}")
+diff --git a/miles/backends/training_utils/loss.py b/miles/backends/training_utils/loss.py
+index 92e89d9..3970aed 100644
+--- a/miles/backends/training_utils/loss.py
++++ b/miles/backends/training_utils/loss.py
+@@ -169,12 +169,15 @@ def loss_function(
+         args.calculate_per_token_loss,
+         args.qkv_format,
+         batch.get("max_seq_lens", None),
+-        denominators=batch.get("rollout_mask_sums", None),
++        denominators=batch.get("prompt_mask_sums", batch.get("rollout_mask_sums", None)),
+     )
++    if "prompt_mask_sums" in batch:
++        from plugins.hwe_prompt_mean import prompt_reducer
++        sum_of_sample_mean = prompt_reducer(sum_of_sample_mean, args.n_samples_per_prompt)
+ 
+     func = get_loss_function(args)
+ 
+-    if args.recompute_loss_function:
++    if args.recompute_loss_function and args.loss_type != "sft_loss":
+         loss, log = checkpoint(
+             func,
+             args,
+diff --git a/miles/backends/training_utils/loss_hub/logit_processors.py b/miles/backends/training_utils/loss_hub/logit_processors.py
+index d1bf7e7..db26ffc 100644
+--- a/miles/backends/training_utils/loss_hub/logit_processors.py
++++ b/miles/backends/training_utils/loss_hub/logit_processors.py
+@@ -4,8 +4,11 @@ from collections.abc import Iterator, Sequence
+ import torch
+ 
+ from miles.backends.training_utils.cp_utils import allgather_cp_redistribute, get_logits_and_tokens_offset_with_cp
+-from miles.backends.training_utils.loss_hub.math_utils import calculate_log_probs_and_entropy
++from miles.backends.training_utils.loss_hub.math_utils import (
++    calculate_log_probs_and_entropy, compute_entropy_from_logits, _upcast_chunk_to_fp32,
++)
+ from miles.backends.training_utils.parallel import get_parallel_state
++from miles.backends.training_utils.loss_hub.sft_ce import _ChunkedSFTLogProbs, response_spans, _blocks
+ from miles.backends.training_utils.sampling_mask import build_local_sampling_mask
+ from miles.utils.sampling_mask import RolloutSamplingMask
+ 
+@@ -220,6 +223,36 @@ def get_log_probs_and_entropy(
+         a list of `[R]` tensors.
+     """
+     assert non_loss_data
++    if (
++        (not with_entropy or not entropy_requires_grad)
++        and not args.true_on_policy_mode
++        and not args.allgather_cp
++        and args.log_probs_chunk_size > 0
++        and rollout_sampling_mask is None
++    ):
++        # Reuse SFT's bounded backward without changing the policy objective.
++        batch = dict(unconcat_tokens=unconcat_tokens, total_lengths=total_lengths,
++                     response_lengths=response_lengths, max_seq_lens=max_seq_lens)
++        state = get_parallel_state()
++        spans = response_spans(args, batch, state.cp.rank, state.cp.size)
++        sizes = [0] * len(response_lengths)
++        for sample, start, end, _ in spans:
++            sizes[sample] += end - start
++        log_probs = _ChunkedSFTLogProbs.apply(
++            logits, spans, args.log_probs_chunk_size, state.tp.group,
++            args.rollout_temperature, *unconcat_tokens,
++        )
++        result = {"log_probs": list(log_probs.split(sizes))}
++        if with_entropy:
++            with torch.no_grad():
++                flat = logits.reshape(-1, logits.shape[-1])
++                entropy = torch.empty_like(log_probs, requires_grad=False)
++                for _, left, right, _, offset in _blocks(spans, args.log_probs_chunk_size):
++                    block = _upcast_chunk_to_fp32(flat[left:right].detach(), args.rollout_temperature)
++                    entropy[offset:offset + right - left] = compute_entropy_from_logits(block, state.tp.group)
++                    del block
++            result["entropy"] = list(entropy.split(sizes))
++        return result
+     if rollout_sampling_mask is not None:
+         for sample_index, (sampling_mask, response_length) in enumerate(
+             zip(rollout_sampling_mask, response_lengths, strict=True)
+diff --git a/miles/backends/training_utils/loss_hub/losses.py b/miles/backends/training_utils/loss_hub/losses.py
+index 2d5a207..7c92155 100644
+--- a/miles/backends/training_utils/loss_hub/losses.py
++++ b/miles/backends/training_utils/loss_hub/losses.py
+@@ -208,20 +208,6 @@ def policy_loss_function(
+         ppo_kl, advantages, args.eps_clip, args.eps_clip_high, getattr(args, "eps_clip_c", None)
+     )
+ 
+-    if getattr(args, "dump_details", None) is not None:
+-        from miles.backends.training_utils.debug_dump import maybe_dump_policy_loss_debug
+-
+-        maybe_dump_policy_loss_debug(
+-            args=args,
+-            batch=batch,
+-            train_log_probs=train_log_probs_list,
+-            old_log_probs=old_log_probs_list,
+-            rollout_log_probs=rollout_old_log_probs,
+-            advantages=advantages_list,
+-            local_loss_masks=local_loss_mask_list,
+-            ppo_kl=ppo_kl,
+-            pg_loss=pg_loss,
+-        )
+ 
+     if args.use_opsm:
+         pg_loss = pg_loss * opsm_mask
+@@ -337,9 +323,10 @@ def policy_loss_function(
+     if log_probs.numel() == 0:
+         loss += 0 * logits.sum(dtype=torch.float32)
+ 
+-    train_scored_log_probs = old_log_probs
++    train_scored_log_probs = log_probs.detach()
+     train_rollout_logprob_abs_diff = None
+     train_rollout_kl = None
++    mismatch_metrics = {}
+     if rollout_old_log_probs:
+         rollout_log_probs = torch.cat(rollout_old_log_probs, dim=0)
+         abs_diff = (train_scored_log_probs - rollout_log_probs).abs()
+@@ -359,6 +346,33 @@ def policy_loss_function(
+         )
+         train_rollout_kl = sum_of_sample_mean(rollout_train_kl)
+ 
++        # Logged only: tails of train/rollout ratio w and the change token-level TIS (C=2) would make.
++        # Non-finite ratios are counted separately and treated as w=1 below.
++        raw_log_ratio = train_scored_log_probs - rollout_log_probs
++        log_ratio = torch.where(
++            active_tokens,
++            torch.nan_to_num(raw_log_ratio, nan=0.0, posinf=0.0, neginf=0.0),
++            rollout_log_probs.new_zeros(()),
++        )
++        ratio = log_ratio.exp()
++        tis_change = advantages * (ratio.clamp(max=2.0) - 1)
++        low_prob = rollout_log_probs.exp() < 0.1
++        for key, value in {
++            "mismatch_nonfinite": ~torch.isfinite(raw_log_ratio),
++            "mismatch_log_ratio": log_ratio,
++            "mismatch_ratio_gt2": ratio > 2,
++            "mismatch_ratio_lt_half": ratio < 0.5,
++            "mismatch_ratio_out_band": (ratio < 0.8) | (ratio > 1.25),
++            "mismatch_abs_adv": advantages.abs(),
++            "mismatch_tis_change_pos": torch.where(advantages > 0, tis_change, 0.0),
++            "mismatch_tis_change_neg": torch.where(advantages < 0, tis_change, 0.0),
++            # Divided by mismatch_abs_adv: relative change of the advantage coefficients, no cancellation.
++            "mismatch_tis_abs_change": tis_change.abs(),
++            "mismatch_low_prob_frac": low_prob,
++            "mismatch_low_prob_abs_diff": torch.where(low_prob, log_ratio.abs(), 0.0),
++        }.items():
++            mismatch_metrics[key] = sum_of_sample_mean(value.float()).detach()
++
+     reported_loss = {
+         "loss": loss.clone().detach(),
+         "pg_loss": pg_loss.clone().detach(),
+@@ -372,6 +386,7 @@ def policy_loss_function(
+         reported_loss["train_rollout_logprob_abs_diff"] = train_rollout_logprob_abs_diff.clone().detach()
+     if train_rollout_kl is not None:
+         reported_loss["train_rollout_kl"] = train_rollout_kl.clone().detach()
++    reported_loss.update(mismatch_metrics)
+ 
+     if args.use_kl_loss:
+         reported_loss["kl_loss"] = kl_loss.clone().detach()
+@@ -476,21 +491,9 @@ def sft_loss_function(
+         Tuple of `(loss, metrics)` where `metrics` contains a single detached
+         scalar "loss".
+     """
+-    response_lengths = batch["response_lengths"]
+-    total_lengths = batch["total_lengths"]
++    from miles.backends.training_utils.loss_hub.sft_ce import get_sft_log_probs
+ 
+-    log_probs_and_entropy = get_log_probs_and_entropy(
+-        logits,
+-        args=args,
+-        unconcat_tokens=batch["unconcat_tokens"],
+-        total_lengths=total_lengths,
+-        response_lengths=response_lengths,
+-        with_entropy=False,
+-        max_seq_lens=batch.get("max_seq_lens", None),
+-    )
+-
+-    log_probs = log_probs_and_entropy["log_probs"]
+-    log_probs = torch.cat(log_probs, dim=0)
++    log_probs = get_sft_log_probs(logits, args, batch)
+     loss = -sum_of_sample_mean(log_probs)
+ 
+     # make sure the gradient could backprop correctly; fp32 sum avoids fp16 inf -> nan
+diff --git a/miles/backends/training_utils/loss_hub/sft_ce.py b/miles/backends/training_utils/loss_hub/sft_ce.py
+new file mode 100644
+index 0000000..106235a
+--- /dev/null
++++ b/miles/backends/training_utils/loss_hub/sft_ce.py
+@@ -0,0 +1,99 @@
++"""Bounded-memory SFT log-probs using the standard Megatron vocabulary CE."""
++
++import torch
++
++from miles.backends.training_utils.cp_utils import get_logits_and_tokens_offset_with_cp
++from miles.backends.training_utils.loss_hub.math_utils import calculate_log_probs_and_entropy
++from miles.backends.training_utils.parallel import get_parallel_state
++
++
++def response_spans(args, batch, cp_rank, cp_size):
++    """Map local logits views to the original targets, in the existing loss order."""
++    spans = []
++    local_offset = 0
++    for i, (total, response) in enumerate(zip(batch["total_lengths"], batch["response_lengths"], strict=True)):
++        max_len = batch["max_seq_lens"][i] if args.qkv_format == "bshd" else None
++        if cp_size == 1:
++            end = max_len * i + total if max_len is not None else local_offset + total
++            if response:
++                spans.append((i, end - response - 1, end - 1, total - response))
++            local_offset = end
++        else:
++            size, chunks, logits_ranges, token_ranges = get_logits_and_tokens_offset_with_cp(
++                total, response, args.qkv_format, max_len, cp_rank=cp_rank, cp_size=cp_size
++            )
++            for part, ((start, end), (token_start, _)) in enumerate(zip(logits_ranges, token_ranges, strict=True)):
++                if end > start:
++                    start_local = local_offset + part * size + start - chunks[part][0]
++                    spans.append((i, start_local, start_local + end - start, token_start))
++            local_offset += 2 * size
++    return spans
++
++
++def _blocks(spans, chunk_size):
++    output_offset = 0
++    for sample, start, end, token_start in spans:
++        for left in range(start, end, chunk_size):
++            right = min(left + chunk_size, end)
++            yield sample, left, right, token_start + left - start, output_offset
++            output_offset += right - left
++
++
++def _ce(logits, tokens, tp_group, temperature):
++    log_probs, _ = calculate_log_probs_and_entropy(
++        logits, tokens, tp_group, with_entropy=False, chunk_size=-1, temperature=temperature
++    )
++    return log_probs.reshape(-1)
++
++
++class _ChunkedSFTLogProbs(torch.autograd.Function):
++    @staticmethod
++    def forward(ctx, logits, spans, chunk_size, tp_group, temperature, *tokens):
++        flat = logits.reshape(-1, logits.shape[-1])
++        count = sum(end - start for _, start, end, _ in spans)
++        result = torch.empty(count, dtype=torch.float32, device=logits.device)
++        for sample, left, right, token_start, output in _blocks(spans, chunk_size):
++            result[output : output + right - left] = _ce(
++                flat[left:right], tokens[sample][token_start : token_start + right - left], tp_group, temperature
++            )
++        ctx.save_for_backward(logits, *tokens)
++        ctx.spans = spans
++        ctx.chunk_size = chunk_size
++        ctx.tp_group = tp_group
++        ctx.temperature = temperature
++        return result
++
++    @staticmethod
++    def backward(ctx, grad_output):
++        logits, *tokens = ctx.saved_tensors
++        flat = logits.reshape(-1, logits.shape[-1])
++        # One full gradient buffer; each CE block releases its FP32 softmax here.
++        grad_logits = torch.zeros_like(logits)
++        flat_grad = grad_logits.reshape_as(flat)
++        for sample, left, right, token_start, output in _blocks(ctx.spans, ctx.chunk_size):
++            with torch.enable_grad():
++                block = flat[left:right].detach().requires_grad_(True)
++                log_probs = _ce(
++                    block, tokens[sample][token_start : token_start + right - left],
++                    ctx.tp_group, ctx.temperature,
++                )
++                (gradient,) = torch.autograd.grad(log_probs, block, grad_output[output : output + right - left])
++            flat_grad[left:right].copy_(gradient)
++            del log_probs, gradient, block
++        return (grad_logits, None, None, None, None, *([None] * len(tokens)))
++
++
++def get_sft_log_probs(logits, args, batch):
++    # This path preserves native-model logits and the existing SFT temperature.
++    if args.true_on_policy_mode:
++        raise ValueError("Chunked SFT CE requires true_on_policy_mode=False")
++    if args.allgather_cp:
++        raise ValueError("Chunked SFT CE requires the standard zigzag CP layout")
++    if args.log_probs_chunk_size <= 0:
++        raise ValueError("Chunked SFT CE requires a positive log_probs_chunk_size")
++    state = get_parallel_state()
++    spans = response_spans(args, batch, state.cp.rank, state.cp.size)
++    return _ChunkedSFTLogProbs.apply(
++        logits, spans, args.log_probs_chunk_size, state.tp.group, args.rollout_temperature,
++        *batch["unconcat_tokens"],
++    )
+diff --git a/miles/ray/rollout/debug_data.py b/miles/ray/rollout/debug_data.py
+index d23e87f..0156104 100644
+--- a/miles/ray/rollout/debug_data.py
++++ b/miles/ray/rollout/debug_data.py
+@@ -123,7 +123,15 @@ def save_debug_rollout_data(args, data, rollout_id, evaluation: bool, metadata:
+         save_dashboard_columns(samples, path.parent.parent / "dashboard_columns" / f"rollout_{stem}.parquet")
+ 
+         # TODO may improve the format
+-        dump_data = dict(samples=[sample.to_dict() for sample in samples])
++        dump_samples = []
++        for sample in samples:
++            value = sample.to_dict()
++            routes = value["rollout_routed_experts"]
++            if routes is not None:
++                # Share CPU storage; NumPy payloads otherwise enter the large pickle buffer.
++                value["rollout_routed_experts"] = torch.from_numpy(routes)
++            dump_samples.append(value)
++        dump_data = dict(samples=dump_samples)
+         torch.save(dict(rollout_id=rollout_id, metadata=metadata or {}, **dump_data), path)
+ 
+ 
+@@ -191,6 +199,10 @@ class RolloutDataInjectionUtil:
+ 
+ def _load_rollout_data_file(path: Path) -> tuple[list[Sample], dict]:
+     payload = torch.load(path, weights_only=False)
++    for sample in payload["samples"]:
++        routes = sample["rollout_routed_experts"]
++        if isinstance(routes, torch.Tensor):
++            sample["rollout_routed_experts"] = routes.numpy()
+     data = [Sample.from_dict(sample) for sample in payload["samples"]]
+     metadata = payload.get("metadata") or {}
+     return data, metadata
+diff --git a/miles/ray/rollout/train_data_conversion.py b/miles/ray/rollout/train_data_conversion.py
+index 5f60485..35b38aa 100644
+--- a/miles/ray/rollout/train_data_conversion.py
++++ b/miles/ray/rollout/train_data_conversion.py
+@@ -21,7 +21,7 @@ ROLLOUT_DATA_TENSOR_DTYPES = {
+     "rollout_sampling_mask_offsets": "int64",
+     "teacher_log_probs": "float32",
+     "opd_reverse_kl": "float32",
+-    "rollout_routed_experts": "int32",
++    "rollout_routed_experts": "int16",
+     "rollout_indexer_topk": "int32",
+ }
+ 
+@@ -36,6 +36,7 @@ ROLLOUT_DATA_VALUE_SPEC: dict[str, ValueSpec] = {
+     "sample_indices": ValueSpec(codec="ndarray", dtype="int64"),
+     "rollout_ids": ValueSpec(codec="ndarray", dtype="int64"),
+     "rollout_mask_sums": ValueSpec(codec="ndarray", dtype="int64"),
++    "prompt_mask_sums": ValueSpec(codec="ndarray", dtype="int64"),
+     "multimodal_train_inputs": ValueSpec(codec="ragged_tensor_dict"),
+     "prompt": ValueSpec(codec="msgpack_ragged"),
+     "metadata": ValueSpec(codec="msgpack_ragged"),
+@@ -101,6 +102,9 @@ def convert_samples_to_train_data(
+     train_data["loss_masks"] = loss_masks
+ 
+     train_data["rollout_mask_sums"] = _compute_rollout_mask_sums(train_data["rollout_ids"], loss_masks)
++    if args.loss_type != "sft_loss":
++        from plugins.hwe_prompt_mean import prompt_mask_sums
++        train_data["prompt_mask_sums"] = prompt_mask_sums(samples, loss_masks, args.n_samples_per_prompt)
+ 
+     # overwriting the raw reward
+     if samples[0].metadata and "raw_reward" in samples[0].metadata:
+@@ -386,6 +390,7 @@ def _package_shards(args, data: dict[str, Any], partitions) -> list[dict[str, An
+             "sample_indices",
+             "rollout_ids",
+             "rollout_mask_sums",
++            "prompt_mask_sums",
+             "rollout_log_probs",
+             "rollout_sampling_mask_ids",
+             "rollout_sampling_mask_offsets",
+diff --git a/miles/ray/specs/inference.py b/miles/ray/specs/inference.py
+index a6e64ee..76a3136 100644
+--- a/miles/ray/specs/inference.py
++++ b/miles/ray/specs/inference.py
+@@ -108,7 +108,9 @@ def spec_session_server(args) -> CommandWorkerSpec:
+             num_workers_per_cell=1,
+             num_gpus_per_worker=0,
+             num_cpus_per_worker=0,
+-            pin_to_head=True,
++            num_gpu_slots_per_worker=1,
++            pg_name="rollout",
++            pin_to_head=False,
+         ),
+         launch_command=_compute_launch_command,
+     )
+diff --git a/miles/rollout/generate_hub/agentic_tool_call.py b/miles/rollout/generate_hub/agentic_tool_call.py
+index fdf32a0..5a64be5 100644
+--- a/miles/rollout/generate_hub/agentic_tool_call.py
++++ b/miles/rollout/generate_hub/agentic_tool_call.py
+@@ -86,22 +86,37 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
+         logger.warning(f"{log_prefix} Agent function failed: {e}", exc_info=True)
+ 
+     finally:
+-        # Collect even if the agent failed.
+-        logger.debug(f"{log_prefix} Calling collect_samples...")
+-        collect_kwargs = {"max_seq_len": max_seq_len}
+-        if use_v2:
+-            collect_kwargs["agent_metadata"] = agent_metadata
+-        try:
+-            result = await tracer.collect_samples(input.sample, **collect_kwargs)
+-        # Costs this sample, not the run; a non-2xx still raises RuntimeError.
+-        except (TimeoutError, httpx.TransportError) as e:
+-            collect_failed = True
+-            logger.warning(f"{log_prefix} Failed collecting samples: {e!r}", exc_info=True)
++        resource_aborted = (agent_metadata or {}).get("exit_status") == "ResourceLimitExceeded"
++        if resource_aborted:
++            await tracer.close()
+         else:
+-            logger.debug(
+-                f"{log_prefix} collect_samples done: {len(result.samples)} samples, "
+-                f"total_time={time.monotonic()-t_start:.1f}s"
+-            )
++            # Collect even if the agent failed.
++            logger.debug(f"{log_prefix} Calling collect_samples...")
++            collect_kwargs = {"max_seq_len": max_seq_len}
++            if use_v2:
++                collect_kwargs["agent_metadata"] = agent_metadata
++            try:
++                result = await tracer.collect_samples(input.sample, **collect_kwargs)
++            # Costs this sample, not the run; a non-2xx still raises RuntimeError.
++            except (TimeoutError, httpx.TransportError) as e:
++                collect_failed = True
++                logger.warning(f"{log_prefix} Failed collecting samples: {e!r}", exc_info=True)
++            else:
++                logger.debug(
++                    f"{log_prefix} collect_samples done: {len(result.samples)} samples, "
++                    f"total_time={time.monotonic()-t_start:.1f}s"
++                )
++
++    if resource_aborted:
++        sample = deepcopy(input.sample)
++        sample.status = Sample.Status.ABORTED
++        sample.reward = None
++        sample.metadata.update(agent_metadata)
++        sample.metadata["reward"] = None
++        sample.metadata["abort_reason"] = agent_metadata["eval_report"]["resource_abort"]["reason"]
++        sample.metadata.pop(SESSION_ROLLOUT_METRICS_KEY, None)
++        logger.warning("%s Resource-aborted before TITO export: %s", log_prefix, sample.metadata["abort_reason"])
++        return GenerateFnOutput(samples=[sample] if use_v2 else sample)
+ 
+     if collect_failed:
+         sample = deepcopy(input.sample)
+diff --git a/miles/rollout/generate_utils/generate_endpoint_utils.py b/miles/rollout/generate_utils/generate_endpoint_utils.py
+index 9279b4f..fb21ac5 100644
+--- a/miles/rollout/generate_utils/generate_endpoint_utils.py
++++ b/miles/rollout/generate_utils/generate_endpoint_utils.py
+@@ -125,7 +125,10 @@ def get_routed_experts_from_response(args, output, num_tokens: int):
+     info = output["meta_info"].get("routed_experts")
+     if info is None:
+         return None
+-    return _decode_topk_buffer(info, num_tokens, args.num_layers, -1)
++    routes = _decode_topk_buffer(info, num_tokens, args.num_layers, -1)
++    if routes.size and (routes.min() < -1 or routes.max() > np.iinfo(np.int16).max):
++        raise ValueError("routed_experts must fit int16 expert IDs with -1 padding")
++    return routes.astype(np.int16)
+ 
+ 
+ def get_indexer_topk_from_response(args, output, sample):
+diff --git a/miles/rollout/generate_utils/openai_endpoint_utils.py b/miles/rollout/generate_utils/openai_endpoint_utils.py
+index 26c18fe..8e52f7c 100644
+--- a/miles/rollout/generate_utils/openai_endpoint_utils.py
++++ b/miles/rollout/generate_utils/openai_endpoint_utils.py
+@@ -78,15 +78,18 @@ class OpenAIEndpointTracer:
+             payload = await post_bytes_no_retry(
+                 f"{self.base_url}/samples",
+                 body,
+-                timeout=_SESSION_REQUEST_TIMEOUT,
++                timeout=600,
+             )
+         finally:
+-            try:
+-                await asyncio.wait_for(
+-                    post(self.base_url, {}, action="delete"),
+-                    timeout=_SESSION_REQUEST_TIMEOUT,
+-                )
+-            except Exception as e:
+-                logger.warning(f"Failed to delete session {self.session_id} after collecting samples: {e}")
++            await self.close()
+ 
+         return decode_samples_and_merge_input_sample(payload, input_sample, fields=self.samples_wire_fields)
++
++    async def close(self):
++        try:
++            await asyncio.wait_for(
++                post(self.base_url, {}, action="delete"),
++                timeout=_SESSION_REQUEST_TIMEOUT,
++            )
++        except Exception as e:
++            logger.warning(f"Failed to delete session {self.session_id} after collecting samples: {e}")
+diff --git a/miles/rollout/inference_rollout/inference_rollout_common.py b/miles/rollout/inference_rollout/inference_rollout_common.py
+index 53fdea9..0982749 100644
+--- a/miles/rollout/inference_rollout/inference_rollout_common.py
++++ b/miles/rollout/inference_rollout/inference_rollout_common.py
+@@ -222,7 +222,7 @@ class InferenceRolloutFn(BaseRolloutFn):
+         from miles.rollout.inference_rollout.inference_rollout_train import generate_rollout_async
+ 
+         output, aborted_samples = await generate_rollout_async(
+-            self.state, input.rollout_id, self.data_source.get_samples
++            self.state, input.rollout_id, self.data_source
+         )
+         self.data_source.add_samples(aborted_samples)
+         return output
+diff --git a/miles/rollout/inference_rollout/inference_rollout_train.py b/miles/rollout/inference_rollout/inference_rollout_train.py
+index a62fbfe..f34f5eb 100644
+--- a/miles/rollout/inference_rollout/inference_rollout_train.py
++++ b/miles/rollout/inference_rollout/inference_rollout_train.py
+@@ -19,6 +19,7 @@ from miles.utils.function_registry import load_function
+ from miles.utils.http_utils import get, post, router_worker_base_urls
+ from miles.utils.misc import as_completed_async, call_agent_abort_hook
+ from miles.utils.types import Sample
++from plugins.hwe_rl_coverage import CoverageDataSource
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -37,7 +38,19 @@ async def abort(state: GenerateState, pendings: set, rollout_id: int) -> list[li
+     # SGLang, instead of running on until their own max_seq_len / timeout.
+     await call_agent_abort_hook(args)
+ 
+-    # make sure all the pending tasks are finished
++    # These candidates are discarded after the accepted batch is full.
++    # Drain their tasks, but do not fail the batch on an export/cleanup error.
++    if not args.partial_rollout:
++        results = await asyncio.gather(*pendings, return_exceptions=True)
++        for result in results:
++            if isinstance(result, BaseException):
++                logger.warning(
++                    "Discarded candidate failed during rollout %s abort: %r",
++                    rollout_id, result,
++                )
++        return []
++
++    # Partial rollout still requires successfully exported samples.
+     aborted_samples = []
+     async for group in as_completed_async(pendings):
+         if not args.partial_rollout:
+@@ -86,7 +99,7 @@ def submit_generate_tasks(
+ 
+ 
+ async def generate_rollout_async(
+-    state: GenerateState, rollout_id: int, data_source: Callable[[int], list[list[Sample]]]
++    state: GenerateState, rollout_id: int, data_source: CoverageDataSource
+ ) -> tuple[RolloutFnTrainOutput, list[list[Sample]]]:
+     args = state.args
+     assert args.rollout_global_dataset
+@@ -104,6 +117,8 @@ async def generate_rollout_async(
+     # default to group level submission for sync/one-step async rollout
+     scheduler = make_submission_scheduler(args, default="group")
+ 
++    data_source.begin_rollout(rollout_id)
++    task_groups = {}
+     pendings = set()
+     data = []
+     all_data = []
+@@ -112,19 +127,24 @@ async def generate_rollout_async(
+     while len(data) < target_data_size:
+         while scheduler.has_capacity(pending_groups=len(pendings), group_budget=target_data_size - len(data)):
+             # get samples from the buffer and submit the generation requests.
+-            samples = data_source(args.over_sampling_batch_size)
++            samples = data_source.get_samples(args.over_sampling_batch_size)
+             scheduler.on_submit(samples)
+-            pendings.update(submit_generate_tasks(state, samples, scheduler.sample_done_callback))
++            tasks = submit_generate_tasks(state, samples, scheduler.sample_done_callback)
++            task_groups.update((task, group[0].group_index) for task, group in zip(tasks, samples, strict=True))
++            pendings.update(tasks)
++            del samples, tasks
+ 
+         # wait for the generation to finish
+         logger.debug(f"[rollout] Waiting on {len(pendings)} pending tasks, data={len(data)}/{target_data_size}")
+         done, pendings = await scheduler.wait_for_progress(pendings)
+         logger.debug(f"[rollout] asyncio.wait returned: {len(done)} done, {len(pendings)} pending")
+         for task in done:
++            group_index = task_groups.pop(task)
+             try:
+                 group: list[Sample] = task.result()
+             except Exception as e:
+                 logger.error(f"[rollout] Task raised exception: {e!r}", exc_info=True)
++                data_source.record_result(group_index, "generation_error", None)
+                 continue
+ 
+             if do_print:
+@@ -135,20 +155,31 @@ async def generate_rollout_async(
+                     str(sample.label)[:100],
+                     reward_log_summary(sample.reward),
+                 )
++                del sample
+                 do_print = False
+ 
+             assert len(group) == args.n_samples_per_prompt
+-            all_data.append(group)
++            if args.rollout_all_samples_process_path:
++                all_data.append(group)
+             filter_output = apply_preput_filters(args, dynamic_filter, group)
++            rewards = []
++            for trajectory in group:
++                sample = trajectory[0] if isinstance(trajectory, list) else trajectory
++                rewards.append(sample.get_reward_value(args) if sample.reward is not None else None)
++            del sample, trajectory
+             if not filter_output.keep:
++                data_source.record_result(group_index, filter_output.reason, rewards)
+                 metric_gatherer.on_dynamic_filter_drop(reason=filter_output.reason)
+                 continue
+ 
+             # add the samples to the data
+             # NOTE: here we have not stored all the unused samples back to the data buffer.
+             if len(data) < target_data_size:
++                data_source.record_result(group_index, "selected", rewards)
+                 data.append(group)
+                 pbar.update(args.n_samples_per_prompt)
++            else:
++                data_source.record_result(group_index, "surplus", rewards)
+ 
+     pbar.close()
+     sample = data[-1][0][0] if isinstance(data[-1][0], list) else data[-1][0]
+@@ -161,12 +192,10 @@ async def generate_rollout_async(
+ 
+     # there are still some unfinished requests, abort them
+     aborted_samples = await abort(state, pendings, rollout_id)
++    data_source.finish_rollout()
+ 
+     assert len(data) == args.rollout_batch_size, f"Got {len(data)} samples, expected {args.rollout_batch_size}"
+     data = sorted(data, key=lambda group: group[0][0].index if isinstance(group[0], list) else group[0].index)
+-    all_samples = sorted(
+-        all_data, key=lambda group: group[0][0].index if isinstance(group[0], list) else group[0].index
+-    )
+ 
+     # reset the global state to prevent effects on the next rollout or eval.
+     state.reset()
+@@ -175,7 +204,10 @@ async def generate_rollout_async(
+         f(args, data)
+     # There can be circumstances where users want to process all samples including filtered ones.
+     if f := load_function(args.rollout_all_samples_process_path):
+-        f(args, all_samples, data_source)
++        all_samples = sorted(
++            all_data, key=lambda group: group[0][0].index if isinstance(group[0], list) else group[0].index
++        )
++        f(args, all_samples, data_source.get_samples)
+ 
+     await recompute_samples_rollout_logprobs_via_prefill(
+         args,
+diff --git a/miles/rollout/session/config.py b/miles/rollout/session/config.py
+index 8e50ffe..857c29b 100644
+--- a/miles/rollout/session/config.py
++++ b/miles/rollout/session/config.py
+@@ -16,6 +16,7 @@ class SessionServerConfig(FrozenStrictBaseModel):
+     use_rollout_routing_replay: bool
+     use_rollout_indexer_replay: bool
+     sglang_speculative_algorithm: str | None
++    sglang_context_length: int
+     num_layers: int | None
+     moe_router_topk: int | None
+     save_debug_trajectory_data: str | None
+@@ -44,6 +45,7 @@ def compute_session_server_config(
+         use_rollout_routing_replay=args.use_rollout_routing_replay,
+         use_rollout_indexer_replay=args.use_rollout_indexer_replay,
+         sglang_speculative_algorithm=args.sglang_speculative_algorithm,
++        sglang_context_length=args.sglang_context_length,
+         num_layers=getattr(args, "num_layers", None),
+         moe_router_topk=getattr(args, "moe_router_topk", None),
+         save_debug_trajectory_data=args.save_debug_trajectory_data,
+diff --git a/miles/rollout/session/samples/codec.py b/miles/rollout/session/samples/codec.py
+index fa06884..4d8d692 100644
+--- a/miles/rollout/session/samples/codec.py
++++ b/miles/rollout/session/samples/codec.py
+@@ -25,7 +25,7 @@ class ValueSpec:
+ 
+     codec: str  # "tensor" | "tensor_list" | "sampling_mask" | "json"
+     dtype: np.dtype | None = None  # tensor codecs: pinned on both sides; a mismatch raises instead of converting
+-    strict: bool = False  # encode never converts, only validates (R3 replay tensors must arrive as int32)
++    strict: bool = False  # encode never converts; replay arrays must match the declared dtype
+     null: object = None  # decoded value for a null-marked field; copied per sample so no instance is shared
+ 
+ 
+@@ -38,7 +38,7 @@ SAMPLES_VALUE_SPEC: dict[str, ValueSpec] = {
+     "loss_mask": ValueSpec("tensor_list", np.dtype(np.uint8)),
+     "rollout_log_probs": ValueSpec("tensor_list", np.dtype(np.float64)),
+     "rollout_sampling_mask": ValueSpec("sampling_mask"),
+-    "rollout_routed_experts": ValueSpec("tensor", np.dtype(np.int32), strict=True),
++    "rollout_routed_experts": ValueSpec("tensor", np.dtype(np.int16), strict=True),
+     "rollout_indexer_topk": ValueSpec("tensor", np.dtype(np.int32), strict=True),
+     "status": ValueSpec("json"),
+     "weight_versions": ValueSpec("json"),
+diff --git a/miles/rollout/session/v2/core.py b/miles/rollout/session/v2/core.py
+index 96f8cb9..1e41d45 100644
+--- a/miles/rollout/session/v2/core.py
++++ b/miles/rollout/session/v2/core.py
+@@ -15,7 +15,7 @@ from miles.rollout.session.core import (
+     prepare_chat_request,
+     proxy_result_to_response,
+ )
+-from miles.rollout.session.errors import SessionNotFoundError, TokenizationError
++from miles.rollout.session.errors import MessageValidationError, SessionNotFoundError, TokenizationError
+ from miles.rollout.session.samples.codec import COMPUTED_FIELDS_V2, encode_samples
+ from miles.rollout.session.types import GetSessionResponse, SessionRecord
+ from miles.rollout.session.v2.metrics import SESSION_ROLLOUT_METRICS_KEY, build_session_rollout_metrics
+@@ -155,6 +155,7 @@ class SessionCoreV2(SessionCore):
+                 body, self.config, self.registry.tito_tokenizer
+             )
+ 
++            request_body.update(temperature=1.0, top_p=1.0, top_k=-1)
+             request_messages = request_body.get("messages", [])
+             position_for_request(session, request_messages, message_matcher=self.registry.message_matcher)
+             prompt_token_ids = prepare_pretokenized(
+@@ -163,6 +164,13 @@ class SessionCoreV2(SessionCore):
+                 tools=request_body.get("tools"),
+                 tito_tokenizer=tito_tokenizer,
+             )
++            # SGLang may cap output, but must not truncate TITO/R3 input.
++            max_input = self.config.sglang_context_length - 1
++            if len(prompt_token_ids) >= max_input:
++                raise MessageValidationError(
++                    f"Input length ({len(prompt_token_ids)} tokens) exceeds the "
++                    f"maximum allowed input length ({max_input} tokens)."
++                )
+             request_body["input_ids"] = prompt_token_ids
+             logger.debug("Using TITO input_ids: %d tokens", len(prompt_token_ids))
+ 
+@@ -196,6 +204,10 @@ class SessionCoreV2(SessionCore):
+                 logger.warning(f"Session {session_id} closed during proxy, skipping state update")
+                 return _chat_client_response(result, response, client_stream)
+ 
++            # Agent provenance is recorded locally, never sent to the model.
++            provenance = headers.get("x-hwe-opencode")
++            if provenance is not None:
++                request_body["_hwe_opencode"] = json.loads(provenance)
+             record = SessionRecord(
+                 timestamp=time.time(),
+                 request_timestamp=request_timestamp,
+diff --git a/miles/rollout/session/v2/utils.py b/miles/rollout/session/v2/utils.py
+index a372648..1b43b2d 100644
+--- a/miles/rollout/session/v2/utils.py
++++ b/miles/rollout/session/v2/utils.py
+@@ -31,6 +31,11 @@ def tree_metadata(state: SessionStateV2) -> dict:
+             "completion_span": list(node.completion_span),
+             "num_tokens": len(node.token_ids),
+             "response_id": node.response_id,
++            "has_tools": bool(node.record.request.get("tools")),
++            "finish_reason": node.finish_reason,
++            "request_ok": node.record.status_code == 200 and not node.record.response.get("error"),
++            "has_content": bool((node.delta_messages[-1].get("content") or "").strip()),
++            "opencode": node.record.request.get("_hwe_opencode"),
+         }
+         for node in state.tree.nodes
+     ]
+diff --git a/miles/utils/arguments.py b/miles/utils/arguments.py
+index 56ce934..024d11e 100644
+--- a/miles/utils/arguments.py
++++ b/miles/utils/arguments.py
+@@ -2478,6 +2478,13 @@ def get_miles_extra_args_provider(add_custom_arguments=None):
+                 action="store_true",
+                 default=False,
+             )
++            parser.add_argument(
++                "--freeze-moe-router",
++                action="store_true",
++                default=False,
++                help="Build MoE router weights with requires_grad=False, so DDP gives them no gradient buffer and "
++                "the optimizer (weight decay included) never touches them. Default Megatron model provider only.",
++            )
+             parser.add_argument(
+                 "--custom-megatron-init-path",
+                 type=str,
+diff --git a/miles/utils/replay_base.py b/miles/utils/replay_base.py
+index e7fd025..0e3c9f9 100644
+--- a/miles/utils/replay_base.py
++++ b/miles/utils/replay_base.py
+@@ -88,6 +88,10 @@ class BaseReplayManager:
+         manager = self
+ 
+         def _get_replay_result(top_indices, scores, topk, *args, **kwargs):
++            # pop_forward/pop_backward already copied this layer to CUDA.
++            if manager.name == "routing" and top_indices.dtype == torch.int16:
++                top_indices = top_indices.to(torch.int32)
++
+             assert (
+                 top_indices.shape[0] == scores.shape[0]
+             ), f"rank {_get_rank()}: replay n_tokens {top_indices.shape[0]} does not match scores n_tokens {scores.shape[0]}"
+diff --git a/miles/utils/types.py b/miles/utils/types.py
+index daa514a..96da65a 100644
+--- a/miles/utils/types.py
++++ b/miles/utils/types.py
+@@ -97,7 +97,7 @@ class Sample:
+     rollout_log_probs: list[float] | None = None  # Log probabilities from rollout engine
+     rollout_sampling_mask: RolloutSamplingMask | None = None
+     rollout_routed_experts: numpy.ndarray | None = (
+-        None  # Routed experts from rollout engine. shape: (num_tokens-1, num_layers, moe_router_topk), dtype=int32
++        None  # shape: (num_tokens-1, num_layers, moe_router_topk); int16 in agentic session exports
+     )
+     rollout_indexer_topk: numpy.ndarray | None = (
+         None  # Indexer topk from rollout engine. shape: (num_tokens-1, num_indexer_layers, index_topk), dtype=int32
+diff --git a/train.py b/train.py
+index 17a954a..8fd78ae 100644
+--- a/train.py
++++ b/train.py
+@@ -131,6 +131,9 @@ async def train(args):
+         else:
+             await actor_model.train(rollout_id, rollout_data_pack)
+         remove_rollout_data_refs(args, rollout_data_pack)
++        # RayObjectStore.remove is a no-op: drop the driver's refs so this rollout's train data leaves the object
++        # store now instead of staying pinned through the whole next rollout.
++        del rollout_data_pack
+ 
+         external_save = args.save_trigger_sentinel is not None and os.path.exists(args.save_trigger_sentinel)
+         if external_save or should_run_periodic_action(

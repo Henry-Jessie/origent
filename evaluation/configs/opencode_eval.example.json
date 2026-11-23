@@ -1,0 +1,36 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "origent": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "OriGent OpenAI-Compatible Endpoint",
+      "options": {
+        "baseURL": "http://127.0.0.1:8000/v1",
+        "apiKey": "{env:OPENAI_API_KEY}"
+      },
+      "models": {
+        "origent-35b-a3b": {
+          "name": "OriGent-35B-A3B",
+          "reasoning": true,
+          "tool_call": true,
+          "limit": {
+            "context": 262144,
+            "input": 262144,
+            "output": 65536
+          },
+          "options": {
+            "temperature": 1.0,
+            "top_p": 1.0,
+            "max_tokens": 65536
+          }
+        }
+      }
+    }
+  },
+  "model": "origent/origent-35b-a3b",
+  "compaction": {
+    "auto": true,
+    "prune": false,
+    "reserved": 73728
+  }
+}
