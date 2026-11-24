@@ -93,19 +93,24 @@ origent/
 
 ### 1. Install
 
+We recommend [uv](https://docs.astral.sh/uv/) to create and manage the Python environment:
+
 ```bash
 git clone <REPO_URL> origent
 cd origent
-python3 -m pip install -e .
+uv venv
+source .venv/bin/activate
+uv pip install -e .
 
 # Optional extras depending on your workflow:
-python3 -m pip install -e ".[hf]"    # Hugging Face task download
-python3 -m pip install -e ".[eval]"  # Harbor evaluation runner
-python3 -m pip install -e ".[sft]"   # SFT dataset preprocessing & token alignment
+uv pip install -e ".[hf]"    # Hugging Face task download
+uv pip install -e ".[eval]"  # Harbor evaluation runner
+uv pip install -e ".[sft]"   # SFT dataset preprocessing & token alignment
+uv pip install -e ".[rl]"    # Online RL runtime dependencies
 ```
 
 System prerequisites by stage:
-- **Environment synthesis & Docker restore**: Python >= 3.10, Docker Engine, `git`, `zstd`, and Codex CLI (for automated agent stages).
+- **Environment synthesis & Docker restore**: Python >= 3.10, `uv`, Docker Engine, `git`, `zstd`, and Codex CLI (for automated agent stages).
 - **SFT / Online RL training**: Multi-node NVIDIA H100 80GB cluster, Ray, pinned `miles` + `Megatron-LM` + `sglang` (see [docs/sft-training.md](docs/sft-training.md) and [docs/rl-training.md](docs/rl-training.md)).
 - **High-concurrency evaluation / RL rollouts**: Either Docker or daemonless `crun` + `skopeo` + `umoci` + OpenCode `1.18.22` (see [docs/evaluation.md](docs/evaluation.md)).
 
