@@ -6,21 +6,21 @@ zstd-compressed layer blobs (with deduplicated shared layers across tasks).
 
 Examples:
   # List all images in an OCI layout
-  python3 oci/oci_images.py list /path/to/hwe-image-oci
+  python3 oci/oci_images.py list /path/to/OriGent-RL-Data/images
 
-  # Filter images by regex
-  python3 oci/oci_images.py list /path/to/hwe-image-oci --filter 'circt|chisel'
+  # Filter images by regex on tag name
+  python3 oci/oci_images.py list /path/to/OriGent-RL-Data/images --filter '^origent-rl:9e7e'
 
   # Verify blob digests and manifest integrity
-  python3 oci/oci_images.py verify /path/to/hwe-image-oci --workers 8
+  python3 oci/oci_images.py verify /path/to/OriGent-RL-Data/images --workers 8
 
   # Restore specific image tags into local Docker (streams zstd -> docker load)
-  python3 oci/oci_images.py restore /path/to/hwe-image-oci \
-    --ref hwe-rv-ghdl-p251-00f00f83:v1
+  python3 oci/oci_images.py restore /path/to/OriGent-RL-Data/images \
+    --ref origent-rl:<24-hex>
 
-  # Restore a list of refs from a file in batches
-  python3 oci/oci_images.py restore /path/to/hwe-image-oci \
-    --refs-file task-images.txt --batch-size 16
+  # Restore a list of refs looked up from instance_to_image.tsv in batches
+  python3 oci/oci_images.py restore /path/to/OriGent-RL-Data/images \
+    --refs-file verilator-refs.txt --batch-size 16
 """
 
 from __future__ import annotations

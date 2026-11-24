@@ -12,7 +12,7 @@ All RL runtime hooks, plugins, Miles/Harbor patches, CPU sandbox-guard component
 GPU Cluster (8 x 8 H100, colocated SGLang + Megatron via Miles)
   ├── SGLang Rollout Engines (8 x TP8/EP8, TITO Session Server v2, R3 expert logging)
   ├── Miles Rollout Manager (training/rl/hwe_agent.py, rl_hooks.py, distributed_rollout.py)
-  │     └── HTTP dispatch (256 concurrent trials: 64 groups x 8 rollouts)
+  │     └── HTTP dispatch (256 concurrent sandboxes; 64 mixed groups x 8 rollouts = 512 trajectories/update)
   └── Patched Harbor Agent Servers (harbor/miles_agent_server.py + training/rl/cpu_runtime/)
         ├── OpenCode 1.18.22 inside crun / Docker task containers (3h agent / 1h verifier)
         ├── opencode_compaction.mjs (sends x-hwe-opencode compaction provenance headers)
@@ -91,7 +91,11 @@ export HARBOR_VERIFIER_TIMEOUT_SEC=3600
 export HARBOR_DISABLE_DOCKER_PRUNE=1                  # prevent pruning restored local images in Docker mode
 
 # For daemonless crun + PSS memory guard (omit to use default Docker backend):
+# Stage OpenCode 1.18.22 beforehand at:
+#   $ORIGENT_WORK_ROOT/sandbox/agent_runtime/opencode-1.18.22/bin/opencode
+#   $ORIGENT_WORK_ROOT/sandbox/agent_runtime/opencode-1.18.22/models.json
 export HARBOR_ENV_IMPORT_PATH="guarded_case_runtime:GuardedCaseEnvironment"
+export ORIGENT_WORK_ROOT="/path/to/origent-work-root"
 export ORIGENT_OCI_ROOT="/path/to/OriGent-RL-Data/images"
 export ORIGENT_OCI_LOCAL_ROOT="/tmp/origent-oci-local"
 export HWE_PROFILE_TEMPLATE_ROOT="/tmp/origent-oci-local/templates"
@@ -121,6 +125,7 @@ export HF_INIT_CKPT=/path/to/origent-sft-hf            # SFT HF checkpoint (with
 export SFT_TORCH_DIST_CKPT=/path/to/origent-sft-dcp    # SFT Megatron torch_dist checkpoint (for fresh start)
 export PROMPT_DATA=/path/to/OriGent-RL-Data/train.jsonl
 export RUN_DIR=/path/to/runs/origent-rl-grpo
+export NUM_ROLLOUT=51                                  # OriGent-RL is the checkpoint after 51 GRPO updates (recipe default is 100)
 
 # Route rollouts across Harbor agent servers (use AGENT_SERVER_URLS_BY_NODE JSON map if prompts pin sandbox_node)
 export AGENT_SERVER_URLS="http://node0:18080,http://node1:18080"
@@ -129,6 +134,8 @@ export AGENT_TRIAL_TIMEOUT=14400                       # 4h HTTP backstop coveri
 # Fresh start from SFT checkpoint (set RESUME=1 to resume from RUN_DIR/checkpoints)
 bash training/rl/recipes/train_rl_grpo_qwen36_35ba3b.sh
 ```
+
+> **Checkpoint count & retention:** `OriGent-RL` corresponds to **51 completed GRPO updates** (Miles uses 0-indexed `rollout_id = 0..50`, so this checkpoint is saved as `checkpoints/iter_0000050`). Because the launch script defaults to `NUM_ROLLOUT=100` and enables `rl_hooks.retain_latest_ten`, set `NUM_ROLLOUT=51` if you want to stop and retain the 51-update checkpoint (otherwise it will be pruned once step 61 completes).
 
 ### GRPO Hyperparameters (`train_rl_grpo_qwen36_35ba3b.sh`)
 

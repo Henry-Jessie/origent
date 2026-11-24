@@ -82,8 +82,9 @@ Each line of `--prompt-data` is a JSON object with `metadata.instance_id`, `meta
 ### C. Daemonless `crun` Backend (`evaluation/tmax_runtime/`)
 
 For 20–32+ concurrent sandboxes per node without Docker daemon contention, `evaluation/tmax_runtime/harbor_crun_environment.py` (`CrunHarborEnvironment`) runs tasks directly from our OCI image archive via `umoci` + rootless `crun`:
+- Export `PYTHONPATH="/path/to/origent/evaluation:${PYTHONPATH:-}"` (add `/path/to/origent/training/rl/cpu_runtime` as well when using `GuardedCaseEnvironment`).
 - Set `HARBOR_ENV_IMPORT_PATH="tmax_runtime.harbor_crun_environment:CrunHarborEnvironment"` (or `guarded_case_runtime:GuardedCaseEnvironment` with memory limits; see [rl-training.md](rl-training.md)).
-- Set `ORIGENT_WORK_ROOT` (containing `sandbox/agent_runtime/opencode-1.18.22/bin/opencode` and `models.json`).
+- Set `ORIGENT_WORK_ROOT` with OpenCode `1.18.22` staged at `sandbox/agent_runtime/opencode-1.18.22/bin/opencode` and `sandbox/agent_runtime/opencode-1.18.22/models.json`.
 - Set `ORIGENT_OCI_ROOT` to your local OCI archive directory (supports both root `index.json` archives and `<root>/cache/oci` caches) and `ORIGENT_OCI_LOCAL_ROOT` to fast node-local NVMe for reflinked bundles.
 - Set `ORIGENT_OCI_PROXY` if registry pulls require an HTTP proxy.
 

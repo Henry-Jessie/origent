@@ -15,6 +15,8 @@ OriGent distributes its large data artifacts — **sanitized SFT trajectories**,
 
 Every retained trajectory is synthesized with DeepSeek-V4.1 Flash inside OpenCode `1.18.22` and passes both `target.sh` and `regression.sh` with `<= 300` assistant turns, `< 2` compactions, and no external network access.
 
+> **Relationship to the 9,664 training segments in [sft-training.md](sft-training.md):** The released `OriGent-SFT-Data/trajectories/` shards contain the **9,060** interaction segments across **8,447** tasks (no standalone compaction-summary rows). The released `OriGent-SFT` checkpoint additionally included **610** standalone compaction-summary samples extracted from the raw OpenCode SQLite databases, and dropped 3 over-262K segments plus 3 trailing batch-alignment segments (`9,054 + 610 = 9,664` segments across `8,444` tasks; `906` updates over 3 epochs). Converting `OriGent-SFT-Data/trajectories/` directly via `render_v3_sft_tokens.py` yields the interaction segments only (~9,057 segments after the 262K filter, ~849 updates over 3 epochs).
+
 ### JSONL Record Schema
 
 Each line in `trajectories/train-XXXXX-of-00017.jsonl` is one training segment:
@@ -85,27 +87,30 @@ Each RL prompt row in `train.jsonl` references a Harbor task directory and its O
 
 ## 3. Downloading & Materializing Harbor Tasks
 
-Use `oci/download_tasks.py` to fetch Harbor task directories from Hugging Face Datasets (passing `--allow-pattern` lets you download only the 97 MB task definitions from `OriGent-RL-Data` without pulling the 707 GiB `images/` layout):
+Use `oci/download_tasks.py` to fetch Harbor task directories from Hugging Face Datasets. Because `snapshot_download` preserves repository paths inside `--output-dir`, downloaded tasks land under `<output-dir>/tasks/<instance_id>/`. Passing `--allow-pattern` lets you download only the task definitions (and `instance_to_image.tsv` / `train.jsonl`) from `OriGent-RL-Data` without pulling the 707 GiB `images/` layout:
 
 ```bash
-# Download RL task definitions only (or filter by repository pattern)
+# Download RL task definitions for one RL repository (e.g., verilator) plus the image map
 python3 oci/download_tasks.py \
   --repo-id <HF_ORG>/OriGent-RL-Data \
-  --output-dir ./tasks \
-  --allow-pattern "tasks/chipsalliance__chisel-*"
+  --output-dir ./OriGent-RL-Data \
+  --allow-pattern "tasks/verilator__verilator-*" \
+  --allow-pattern instance_to_image.tsv
 ```
 
-If your restored container images use local tags or a private registry prefix, pass `--image-map instance_to_image.tsv` (two columns: `instance_id<TAB>docker_image`) to inject `docker_image = "..."` into every `task.toml` automatically:
+If your restored container images use local tags or a private registry prefix, pass `--image-map` pointing to the downloaded `instance_to_image.tsv` (two tab-separated columns, no header: `instance_id<TAB>docker_image`) to inject `docker_image = "..."` into every `task.toml` automatically:
 
 ```bash
 python3 oci/download_tasks.py \
   --repo-id <HF_ORG>/OriGent-RL-Data \
-  --output-dir ./tasks \
+  --output-dir ./OriGent-RL-Data \
   --allow-pattern "tasks/*" \
-  --image-map instance_to_image.tsv
+  --allow-pattern instance_to_image.tsv \
+  --allow-pattern train.jsonl \
+  --image-map ./OriGent-RL-Data/instance_to_image.tsv
 ```
 
-Two complete, ready-to-inspect Harbor tasks are included directly in this repo under `examples/tasks/`.
+Two complete, ready-to-inspect Harbor tasks (from the SFT pool) are included directly in this repo under `examples/tasks/`.
 
 ---
 
@@ -124,9 +129,11 @@ OriGent-RL-Data/images/
 
 `oci/oci_images.py` handles both `application/vnd.oci.image.layer.v1.tar+zstd` and `application/vnd.oci.image.layer.v1.tar+gzip` layers and streams decompressed tarballs directly into `docker load` without creating temporary `.tar` files on disk.
 
+Image references in `OriGent-RL-Data/images/index.json` are opaque hash tags (`origent-rl:<24-hex>`), so resolve repository names to image refs via `instance_to_image.tsv`:
+
 ```bash
-# 1. List available image references (supports regex filtering)
-python3 oci/oci_images.py list /path/to/OriGent-RL-Data/images --filter 'chisel|verilator'
+# 1. List available image references (or filter by hex prefix)
+python3 oci/oci_images.py list /path/to/OriGent-RL-Data/images | head -n 20
 
 # 2. Fast structural & file-size check across index.json
 python3 oci/oci_images.py verify /path/to/OriGent-RL-Data/images
@@ -134,14 +141,17 @@ python3 oci/oci_images.py verify /path/to/OriGent-RL-Data/images
 # 3. Full cryptographic SHA-256 verification of all blobs
 python3 oci/oci_images.py verify /path/to/OriGent-RL-Data/images --check-digests --workers 8
 
-# 4. Restore specific image(s) into local Docker (or pass --all)
-python3 oci/oci_images.py restore /path/to/OriGent-RL-Data/images \
-  --ref origent-rl:<24-hex>
+# 4. Look up refs for one RL repository (e.g., verilator) and restore them in batches
+grep '^verilator__verilator-' /path/to/OriGent-RL-Data/instance_to_image.tsv \
+  | cut -f2 | sort -u > verilator-refs.txt
 
-# 5. Restore a batch from a text file (one ref per line)
 python3 oci/oci_images.py restore /path/to/OriGent-RL-Data/images \
-  --refs-file my_task_images.txt \
+  --refs-file verilator-refs.txt \
   --batch-size 16
+
+# 5. Or restore a single ref / all 2,159 images into local Docker
+python3 oci/oci_images.py restore /path/to/OriGent-RL-Data/images --ref origent-rl:<24-hex>
+python3 oci/oci_images.py restore /path/to/OriGent-RL-Data/images --all
 ```
 
 ### Using OCI Archives Without Docker (`crun` Backend)

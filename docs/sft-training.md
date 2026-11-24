@@ -84,9 +84,12 @@ When OpenCode triggers context compaction during a teacher trajectory:
 
 ### Dataset Summary (`OriGent-SFT`)
 
-| Model | Teacher | Training Tasks | Segments (incl. summaries) | Input Tokens / Epoch | Supervised Tokens / Epoch | Updates (3 ep, GBS=32) |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **OriGent-SFT** | DeepSeek-V4.1 Flash | 8,444 | 9,664 (incl. 610 summaries) | 1.07B | 256.3M | 906 |
+| Source | Tasks | Segments | Input Tokens / Epoch | Supervised Tokens / Epoch | 3-Epoch Updates (GBS=32) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Released `OriGent-SFT` training run** (incl. 610 compaction summaries from raw OpenCode DBs) | 8,444 | 9,664 | 1.07B | 256.3M | 906 |
+| **Direct conversion of public `OriGent-SFT-Data/trajectories/`** (`render_v3_sft_tokens.py`) | 8,444 | ~9,057 (interaction segments only) | ~1.0B | ~255M | 849 (`floor(3 * N / 32)`) |
+
+> **Note on the two segment counts:** `OriGent-SFT-Data/trajectories/` releases the **9,060** sanitized interaction segments across **8,447** tasks (3 segments exceed 262,144 tokens and are dropped during tokenization, and 3 trailing segments are dropped for batch alignment in the 906-step run). Reconstructing the 610 standalone compaction-summary samples with `build_hwe_sft_summary_8k.py` requires the raw pre-compaction OpenCode SQLite databases and cannot be run directly on the public JSONL shards alone. When training directly from `OriGent-SFT-Data/trajectories/`, set `NUM_ROLLOUT` from the segment count printed in `./train_data/summary.json` (e.g., `849` for 3 epochs at `GBS=32`).
 
 ---
 
@@ -107,10 +110,12 @@ export TORCH_DIST_CKPT=/path/to/Qwen3.6-35B-A3B_torch_dist
 export TRAIN_DATA=/path/to/train_data/train.jsonl
 export RUN_DIR=/path/to/runs/origent-sft
 export ACTOR_NUM_NODES=8     # 8 nodes = 64 H100 (DP=2); 4 nodes = 32 H100 (DP=1)
-export NUM_ROLLOUT=906       # ceil(3 * num_segments / 32)
+export NUM_ROLLOUT=849       # 3 epochs over ~9,057 public segments (906 when incl. 610 DB summaries)
 
 bash training/sft/recipes/train_sft_qwen36_35ba3b.sh
 ```
+
+> **Checkpoint directory numbering:** Miles passes a 0-indexed `rollout_id` (`0 .. NUM_ROLLOUT - 1`) to `--save-hf "${RUN_DIR}/hf/step_{rollout_id}"` and `retain_checkpoints.py`, so the 906th update exports to `hf/step_905` (and the 849th update to `hf/step_848`).
 
 ### Key Hyperparameters
 

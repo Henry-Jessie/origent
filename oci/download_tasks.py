@@ -4,9 +4,10 @@
 Example:
   python3 oci/download_tasks.py \
     --repo-id <HF_ORG>/OriGent-RL-Data \
-    --output-dir ./tasks \
-    --allow-pattern "tasks/*" \
-    --image-map instance_to_image.tsv
+    --output-dir ./OriGent-RL-Data \
+    --allow-pattern "tasks/verilator__verilator-*" \
+    --allow-pattern instance_to_image.tsv \
+    --image-map ./OriGent-RL-Data/instance_to_image.tsv
 """
 
 from __future__ import annotations
@@ -40,7 +41,7 @@ def parse_args() -> argparse.Namespace:
         "--allow-pattern",
         action="append",
         default=None,
-        help="Optional glob pattern(s) passed to snapshot_download (e.g., 'tasks/chipsalliance__chisel-*').",
+        help="Optional glob pattern(s) passed to snapshot_download (e.g., 'tasks/verilator__verilator-*').",
     )
     parser.add_argument(
         "--image-map",

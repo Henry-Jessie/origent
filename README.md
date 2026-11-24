@@ -1,46 +1,78 @@
-# OriGent: Post-Training Hardware Engineering Agents through Scalable Environment Synthesis
+<div align="center">
 
-<p align="center">
-  <a href="#models-data-and-code">Models &amp; Datasets</a> &bull;
-  <a href="#repository-structure">Repository Map</a> &bull;
-  <a href="#quick-start">Quick Start</a> &bull;
-  <a href="docs/environment-synthesis.md">Synthesis Pipeline</a> &bull;
-  <a href="docs/sft-training.md">SFT</a> &bull;
-  <a href="docs/rl-training.md">Online RL</a> &bull;
+<img src="website/favicon.svg" width="72" alt="OriGent logo">
+
+# OriGent
+
+**Post-Training Hardware Engineering Agents through Scalable Environment Synthesis**
+
+<p>
+  <a href="#models-and-data">Models &amp; Data</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="docs/environment-synthesis.md">Environment Synthesis</a> ·
+  <a href="docs/sft-training.md">SFT</a> ·
+  <a href="docs/rl-training.md">Online RL</a> ·
   <a href="docs/evaluation.md">Evaluation</a>
 </p>
 
+<a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-164f36"></a>
+<img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3c725a">
+<img alt="Base model: Qwen3.6-35B-A3B" src="https://img.shields.io/badge/base%20model-Qwen3.6--35B--A3B-7a77d7">
+<img alt="HWE-Bench v1.1: 74.2%" src="https://img.shields.io/badge/HWE--Bench%20v1.1-74.2%25-57a27b">
+
+</div>
+
+<p align="center">
+  <img src="docs/assets/hwe-bench-v1.1.png" width="94%" alt="HWE-Bench v1.1 resolve rates of frontier models and OriGent">
+</p>
+<p align="center"><sub>HWE-Bench v1.1 resolve rate on 417 tasks. OriGent is post-trained from Qwen3.6-35B-A3B (3B active parameters); frontier models run in their own agent harnesses. Error bars show the min–max range over three runs.</sub></p>
+
+OriGent turns merged pull requests from 90 open-source hardware repositories into executable agent tasks and uses them to post-train a hardware engineering agent. The tasks span RTL design and IP, hardware DSLs, EDA software, simulation and verification, and embedded firmware. Starting from Qwen3.6-35B-A3B, long-context SFT on teacher trajectories followed by 51 online GRPO updates raises the HWE-Bench v1.1 resolve rate from 40.8% to 74.2%.
+
 > [!NOTE]
-> **Release note:** This public repository has been sanitized and partially adapted from the internal codebase used during our actual training runs (for example, removing cluster-specific orchestration, credentials, and internal infrastructure hooks). While it preserves the core environment synthesis, SFT, online GRPO, and evaluation logic, it is not identical to the exact internal runtime, so actual usage may differ in practice and some scripts may require local adjustments for your environment.
+> This repository is a sanitized adaptation of the internal codebase used for the training runs: cluster-specific orchestration, credentials, and internal infrastructure hooks have been removed. The environment synthesis, SFT, online GRPO, and evaluation logic are preserved, but the code is not identical to the internal runtime, and some scripts may need local adjustments.
 
-**OriGent** is an open-source framework, dataset suite, and post-training recipe for building repository-level **hardware engineering agents** across RTL design & IP, hardware DSLs, EDA toolchains, simulation/verification, and embedded firmware.
+## Results
 
-Key components in this repository:
-1. **Scalable Environment Synthesis Pipeline** (`harness/`, `prompts/`, `skills/`, `scripts/`): Separates reusable repository-level toolchain **profiles** (90 hardware repositories, 148 profiles) from per-PR test/preparation construction, 4-stage fresh-container verification, independent problem-statement generation & review, and Harbor task export.
-2. **Post-Training Code & Recipes** (`training/sft/`, `training/rl/`): Long-context (256K) supervised fine-tuning with turn-level reasoning masking and joint compaction-summary extraction, plus synchronous online **GRPO** on **Miles + SGLang + Harbor** featuring Token-In-Token-Out (TITO), Rollout Routing Replay ($R^3$), joint context-compaction supervision, prompt-mean normalization, repetition/NaN guards, and MoE router freezing.
-3. **Evaluation & OCI Runtime Tooling** (`evaluation/`, `oci/`): Fixed-task Harbor evaluation runner with OpenCode, daemonless `crun` OCI container backend, Hugging Face task loader, and streaming zstd OCI image restore/verification CLI.
+Evaluated with OpenCode 1.18.22, a 256K context window, 64K max output tokens per turn, and a 6-hour limit per task. OriGent-SFT and OriGent-RL are each run three times.
 
----
-
-## Key Results
-
-### HWE-Bench v1.1 (417 Tasks) — Open-Source Release Line
-
-Models post-trained from **Qwen3.6-35B-A3B** using DeepSeek-V4.1 Flash teacher trajectories (SFT) followed by online GRPO on 2,163 held-out repository tasks (evaluated with OpenCode 1.18.22, 256K context, 64K max output, 6h budget):
-
-| Model | HWE-Bench v1.1 (Mean / 417) | Runs | Gain vs. Base |
+| Model | HWE-Bench v1.1 (mean solved / 417) | Runs | Gain over base |
 | --- | ---: | --- | ---: |
-| Qwen3.6-35B-A3B (Base) | 40.8% (170.0) | 170 | — |
-| **OriGent-SFT** | 66.8% (278.7) | 272 / 285 / 279 | +26.0 pp |
+| Qwen3.6-35B-A3B (base) | 40.8% (170.0) | 170 | — |
+| OriGent-SFT | 66.8% (278.7) | 272 / 285 / 279 | +26.0 pp |
 | **OriGent-RL** | **74.2% (309.3)** | 311 / 312 / 305 | **+33.4 pp** |
 
-> See [docs/evaluation.md](docs/evaluation.md) for protocol details and evaluation commands.
+Protocol details and evaluation commands are in [docs/evaluation.md](docs/evaluation.md).
 
----
+## How OriGent Works
 
-## Models, Data, and Code
+### Environment synthesis
 
-Model weights, datasets, and deduplicated OCI container images are distributed separately on Hugging Face so this Git repository stays lightweight (~3 MB):
+<p align="center">
+  <img src="docs/assets/environment-synthesis.png" width="86%" alt="OriGent environment synthesis: PR selection funnel and executable task construction">
+</p>
+
+Merged pull requests are filtered to about 25k candidates from 90 repositories. For each repository, an LLM agent writes reusable toolchain profiles (148 in total). For each pull request, it restores the pre-change snapshot, builds a target test that fails before the reference repair and passes after it, keeps regression tests that pass on both states, and writes a problem statement that a separate review pass checks. The synthesis run produced 18k+ executable tasks, of which 11,024 are released (8,861 for SFT and 2,163 for RL).
+
+### Post-training
+
+<p align="center">
+  <img src="docs/assets/post-training.png" width="72%" alt="OriGent post-training: SFT on teacher trajectories, then online RL on filtered tasks">
+</p>
+
+SFT and RL draw tasks from disjoint repositories, and neither overlaps with HWE-Bench. SFT trains on successful DeepSeek-V4.1 Flash trajectories with a 256K context and supervised compaction summaries. The RL set keeps tasks that Qwen3.6-27B solves in one or two of four attempts, plus tasks it never solves that GLM-5.3 can solve in the same image. Online GRPO then runs for 51 synchronous updates on Miles, SGLang, and Harbor.
+
+### What this repository contains
+
+| Component | Paths | Contents |
+| --- | --- | --- |
+| Environment synthesis | `harness/`, `prompts/`, `skills/`, `scripts/` | Repository templates and toolchain profiles, per-PR case construction with fresh-container verification, problem-statement generation and review, Harbor task export |
+| Post-training | `training/sft/`, `training/rl/` | Trajectory conversion with reasoning masks and compaction summaries, Miles SFT recipe, GRPO recipe with TITO, rollout routing replay (R³), MoE router freezing, and Miles/Harbor patches |
+| Evaluation and runtime | `evaluation/`, `oci/` | Harbor evaluation runner with OpenCode, daemonless `crun` backend, Hugging Face task download, zstd OCI image verification and restore |
+
+## Models and Data
+
+Model weights, datasets, and deduplicated OCI container images are hosted on Hugging Face, so this Git repository only holds code, docs, and two sample tasks:
 
 | Repository | Type | Contents | Format | Size |
 | --- | --- | --- | --- | ---: |
@@ -51,14 +83,14 @@ Model weights, datasets, and deduplicated OCI container images are distributed s
 
 See [docs/datasets-and-oci.md](docs/datasets-and-oci.md) for exact schemas, sanitization guarantees, and image restoration commands.
 
----
-
-## Repository Structure
+<details>
+<summary><b>Repository layout</b></summary>
 
 ```text
 origent/
 ├── .github/workflows/pages.yml # GitHub Actions workflow deploying website/ to GitHub Pages
 ├── README.md                  # Project overview, results, and quickstart
+├── docs/assets/               # Figures used in this README
 ├── LICENSE                    # Apache-2.0
 ├── pyproject.toml             # Python packaging & optional dependency groups
 ├── website/                   # Static project website (deployed via GitHub Pages)
@@ -87,7 +119,7 @@ origent/
 └── examples/                  # Candidate JSONL/CSV schemas + 2 complete sample Harbor tasks
 ```
 
----
+</details>
 
 ## Quick Start
 
@@ -131,55 +163,50 @@ docker build --network host -t hwe-circt-gcc12-exact-llvm:v1 build/circt-gcc12
 
 To render a commit-specific prepared environment (`ImageDefault`) on top of the base profile, add `--base-commit <40-hex-sha>` (and optionally `--prepare-script prepare.sh`).
 
-### 3. Restore Pre-Built Task Images from `OriGent-RL-Data`
+### 3. Download RL Tasks and Restore Their Images
 
-After downloading `OriGent-RL-Data/images`, restore individual, batched, or all task images directly into Docker via streaming decompression (no intermediate `.tar` files on disk):
-
-```bash
-# List available images matching a pattern
-python3 oci/oci_images.py list /path/to/OriGent-RL-Data/images --filter 'chisel|microwatt'
-
-# Verify archive integrity (add --check-digests for full SHA-256 verification)
-python3 oci/oci_images.py verify /path/to/OriGent-RL-Data/images
-
-# Stream one or more images into local Docker (or pass --all)
-python3 oci/oci_images.py restore /path/to/OriGent-RL-Data/images \
-  --ref <image-tag>
-```
-
-### 4. Download Harbor Tasks from Hugging Face
+The RL tasks come from 23 repositories (listed in [docs/repositories.md](docs/repositories.md)). Download the task definitions and the task-to-image map for one of them, without the 707 GiB `images/` directory:
 
 ```bash
 python3 oci/download_tasks.py \
   --repo-id <HF_ORG>/OriGent-RL-Data \
-  --output-dir ./tasks \
-  --allow-pattern "tasks/antonblanchard__microwatt-*"
+  --output-dir ./OriGent-RL-Data \
+  --allow-pattern "tasks/verilator__verilator-*" \
+  --allow-pattern instance_to_image.tsv
 ```
 
-Two complete sample tasks are already bundled under `examples/tasks/` (`antonblanchard__microwatt-pr-101` and `chipsalliance__chisel-pr-1033`) for inspection.
+Image references in the OCI archive are opaque tags (`origent-rl:<24-hex>`), so look them up in `instance_to_image.tsv` and stream the matching images into Docker (no intermediate `.tar` files on disk):
 
-### 5. Run Post-Training or Evaluation
+```bash
+grep '^verilator__verilator-' OriGent-RL-Data/instance_to_image.tsv | cut -f2 | sort -u > verilator-refs.txt
+
+# Check the archive (add --check-digests to re-hash every blob)
+python3 oci/oci_images.py verify /path/to/OriGent-RL-Data/images
+
+python3 oci/oci_images.py restore /path/to/OriGent-RL-Data/images \
+  --refs-file verilator-refs.txt
+```
+
+The SFT tasks in `OriGent-SFT-Data` ship without images; build them from the repository profiles as in step 2. Two of them are bundled under `examples/tasks/` (`antonblanchard__microwatt-pr-101` and `chipsalliance__chisel-pr-1033`) for inspection.
+
+### 4. Run Post-Training or Evaluation
 
 - **Environment synthesis (end-to-end)**: Follow [docs/environment-synthesis.md](docs/environment-synthesis.md).
 - **SFT data preparation & 32/64-GPU training**: Follow [docs/sft-training.md](docs/sft-training.md) and `training/sft/recipes/train_sft_qwen36_35ba3b.sh`.
 - **Online RL (GRPO with Miles + Harbor)**: Apply `training/rl/patches/miles-origent.patch` and `training/rl/patches/harbor-eval-artifacts.patch`, start the Harbor agent servers, and follow [docs/rl-training.md](docs/rl-training.md).
 - **Benchmark evaluation**: Serve a model via SGLang and follow [docs/evaluation.md](docs/evaluation.md).
 
----
-
 ## Documentation Index
 
 | Document | Contents |
 | --- | --- |
 | [docs/architecture.md](docs/architecture.md) | System overview, data flow, and Harbor task/verifier contract |
-| [docs/environment-synthesis.md](docs/environment-synthesis.md) | Complete 6-stage environment synthesis pipeline & CLI reference |
+| [docs/environment-synthesis.md](docs/environment-synthesis.md) | Environment synthesis stages 0–6 and CLI reference |
 | [docs/repositories.md](docs/repositories.md) | All 90 repositories, 148 profiles, domains, workdirs, and SFT/RL split |
 | [docs/datasets-and-oci.md](docs/datasets-and-oci.md) | `OriGent-SFT-Data` and `OriGent-RL-Data` schemas, sanitization, and OCI image usage |
 | [docs/sft-training.md](docs/sft-training.md) | OpenCode trajectory conversion, 8K reasoning mask, compaction summaries, Miles SFT |
-| [docs/rl-training.md](docs/rl-training.md) | Miles/Harbor patches, 5 RL plugins, $R^3$, router freezing, CPU sandbox guard, GRPO |
+| [docs/rl-training.md](docs/rl-training.md) | Miles/Harbor patches, 5 RL plugins, R³, router freezing, CPU sandbox guard, GRPO |
 | [docs/evaluation.md](docs/evaluation.md) | HWE-Bench v1.1 protocol, OpenCode config, `crun` backend |
-
----
 
 ## License
 
