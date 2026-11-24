@@ -15,11 +15,6 @@
   <a href="docs/evaluation.md">Evaluation</a>
 </p>
 
-<a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-164f36"></a>
-<img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3c725a">
-<img alt="Base model: Qwen3.6-35B-A3B" src="https://img.shields.io/badge/base%20model-Qwen3.6--35B--A3B-7a77d7">
-<img alt="HWE-Bench v1.1: 74.2%" src="https://img.shields.io/badge/HWE--Bench%20v1.1-74.2%25-57a27b">
-
 </div>
 
 <p align="center">
