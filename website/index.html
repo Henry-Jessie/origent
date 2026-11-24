@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>OriGent — Open-Source Hardware Engineering Agents</title>
-  <meta name="description" content="OriGent: Post-Training Hardware Engineering Agents through Scalable Environment Synthesis. Open-weight 35B-A3B MoE models, SFT trajectories, Harbor RL/SFT task suites, and full training & evaluation telemetry." />
+  <meta name="description" content="OriGent: Post-Training Hardware Engineering Agents through Scalable Environment Synthesis. Open-weight models, SFT trajectories, Harbor RL/SFT task suites, and full training & evaluation telemetry." />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -337,14 +337,14 @@
               <tr>
                 <td class="mono">OriGent-RL</td>
                 <td>Model</td>
-                <td>35B-A3B MoE, 74.2% on HWE-Bench v1.1</td>
+                <td>Qwen3.6-35B-A3B after SFT and 51 GRPO updates</td>
                 <td>HF BF16, 34 safetensors shards of 2 GiB</td>
                 <td class="num">67 GB</td>
               </tr>
               <tr>
                 <td class="mono">OriGent-SFT</td>
                 <td>Model</td>
-                <td>35B-A3B MoE, 66.8% on HWE-Bench v1.1</td>
+                <td>Qwen3.6-35B-A3B after long-context SFT</td>
                 <td>HF BF16, 34 safetensors shards of 2 GiB</td>
                 <td class="num">67 GB</td>
               </tr>

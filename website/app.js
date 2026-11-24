@@ -139,7 +139,6 @@
           `<div class="tt-title">${r.model}</div>
            <div class="tt-row"><span class="tt-key">Solved</span><span>${fmt(r.solved, 1)} / 417 (${fmt(r.pct, 1)}%)</span></div>
            <div class="tt-row"><span class="tt-key">Category</span><span>${r.category}</span></div>
-           <div class="tt-row"><span class="tt-key">Scale</span><span>${r.active}</span></div>
            <div class="tt-row"><span class="tt-key">Harness</span><span>${r.harness}</span></div>` +
             (r.runs ? `<div class="tt-row"><span class="tt-key">3 Runs</span><span>${r.runs}</span></div>` : "")
         );

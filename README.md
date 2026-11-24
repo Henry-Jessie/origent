@@ -20,7 +20,7 @@
 <p align="center">
   <img src="docs/assets/hwe-bench-v1.1.png" width="94%" alt="HWE-Bench v1.1 resolve rates of frontier models and OriGent">
 </p>
-<p align="center"><sub>HWE-Bench v1.1 resolve rate on 417 tasks. OriGent is post-trained from Qwen3.6-35B-A3B (3B active parameters); frontier models run in their own agent harnesses. Error bars show the min–max range over three runs.</sub></p>
+<p align="center"><sub>HWE-Bench v1.1 resolve rate on 417 tasks. OriGent is post-trained from Qwen3.6-35B-A3B; frontier models run in their own agent harnesses. Error bars show the min–max range over three runs.</sub></p>
 
 OriGent turns merged pull requests from 90 open-source hardware repositories into executable agent tasks and uses them to post-train a hardware engineering agent. The tasks span RTL design and IP, hardware DSLs, EDA software, simulation and verification, and embedded firmware. Starting from Qwen3.6-35B-A3B, long-context SFT on teacher trajectories followed by 51 online GRPO updates raises the HWE-Bench v1.1 resolve rate from 40.8% to 74.2%.
 
@@ -67,12 +67,12 @@ SFT and RL draw tasks from disjoint repositories, and neither overlaps with HWE-
 
 ## Models and Data
 
-Model weights, datasets, and deduplicated OCI container images are hosted on Hugging Face, so this Git repository only holds code, docs, and two sample tasks:
+Model weights, datasets, and deduplicated OCI container images are hosted on Hugging Face; this repository holds code and documentation:
 
 | Repository | Type | Contents | Format | Size |
 | --- | --- | --- | --- | ---: |
-| **OriGent-RL** | Model | 35B-A3B MoE (74.2% on HWE-Bench v1.1, after 51 GRPO updates) | HF BF16 (34 × 2 GiB shards) | 67 GB |
-| **OriGent-SFT** | Model | 35B-A3B MoE (66.8% on HWE-Bench v1.1, after 906 SFT updates) | HF BF16 (34 × 2 GiB shards) | 67 GB |
+| **OriGent-RL** | Model | Qwen3.6-35B-A3B after SFT and 51 GRPO updates | HF BF16 (34 × 2 GiB shards) | 67 GB |
+| **OriGent-SFT** | Model | Qwen3.6-35B-A3B after long-context SFT | HF BF16 (34 × 2 GiB shards) | 67 GB |
 | **OriGent-SFT-Data** | Dataset | 8,447 sanitized trajectories (9,060 segments, 61 repos) + 8,861 Harbor tasks (62 repos) | 17 JSONL shards (`trajectories/`) + Harbor v1.3 (`tasks/`) | 3.7 GB |
 | **OriGent-RL-Data** | Dataset | 2,163 Harbor tasks (23 repos) + 2,159 deduplicated container images (9,218 blobs) | Harbor v1.3 (`tasks/`) + OCI 1.1 `tar+zstd` (`images/`) | 707 GiB |
 
