@@ -37,9 +37,8 @@ git checkout 97122c1ed1b7b27a547662057d30ad981128e83e
 git apply /path/to/origent/training/rl/patches/miles-origent.patch
 ```
 
-What `miles-origent.patch` adds:
+What `miles-origent.patch` adds (used alongside Miles's built-in `--disable-grpo-std-normalization` flag):
 - **`--freeze-moe-router`** (also provided standalone in `training/rl/patches/router-freeze.patch`): sets `.mlp.router.weight.requires_grad = False` before DDP wrapping so MoE router weights remain fixed while Rollout Routing Replay ($R^3$) replays SGLang expert selections.
-- **`--disable-grpo-std-normalization`**: subtracts group mean reward without dividing by group standard deviation.
 - **Prompt-mean token loss aggregation**: aggregates `loss_mask` totals across all 8 rollouts (and their compaction segments) of each prompt (`prompt_mask_sums` via `plugins/hwe_prompt_mean.py`), computing each prompt's token mean and averaging uniformly over prompts.
 - **Session v2 TITO postprocessor & compaction provenance**: reads the `x-hwe-opencode` header injected by `evaluation/tmax_runtime/opencode_compaction.mjs` and invokes `--session-sample-postprocessor-path`.
 - **Bounded-memory chunked SFT cross-entropy** (`sft_ce.py`), **training entropy telemetry** (`--observe-training-entropy`), **R3 int16 routed-expert storage**, and **CPU-offloaded Adam step restoration** (`adam_step.py`).
@@ -90,16 +89,20 @@ export HARBOR_TIMEOUT_MULTIPLIER=1.0                  # keep 10800s = 3h agent, 
 export HARBOR_VERIFIER_TIMEOUT_SEC=3600
 export HARBOR_DISABLE_DOCKER_PRUNE=1                  # prevent pruning restored local images in Docker mode
 
-# For daemonless crun + PSS memory guard (omit to use default Docker backend):
+# For crun + PSS memory guard (requires host container-namespace privileges; omit to use Docker backend):
+# Note: released OriGent-RL-Data task.toml files set network_mode = "no-network" (which enables an
+# offline seccomp socket filter in crun_backend.py); when running OpenCode inside crun containers
+# against an external SGLang HTTP endpoint, change network_mode to allow host/cluster SGLang traffic.
 # Stage OpenCode 1.18.22 beforehand at:
 #   $ORIGENT_WORK_ROOT/sandbox/agent_runtime/opencode-1.18.22/bin/opencode
 #   $ORIGENT_WORK_ROOT/sandbox/agent_runtime/opencode-1.18.22/models.json
+mkdir -p /tmp/origent-oci-local && echo 4 > /tmp/origent-oci-local/unpack-limit
 export HARBOR_ENV_IMPORT_PATH="guarded_case_runtime:GuardedCaseEnvironment"
 export ORIGENT_WORK_ROOT="/path/to/origent-work-root"
 export ORIGENT_OCI_ROOT="/path/to/OriGent-RL-Data/images"
 export ORIGENT_OCI_LOCAL_ROOT="/tmp/origent-oci-local"
 export HWE_PROFILE_TEMPLATE_ROOT="/tmp/origent-oci-local/templates"
-export HWE_UNPACK_LIMIT_FILE="/tmp/origent-oci-local/unpack-limit"  # text file containing 1..8
+export HWE_UNPACK_LIMIT_FILE="/tmp/origent-oci-local/unpack-limit"  # concurrency 1..8
 export HWE_RESOURCE_GUARD_MARKER="/tmp/origent-oci-local/guard.json"
 export HWE_SANDBOX_MEMORY_BYTES=$((128 * 1024 * 1024 * 1024))
 
@@ -117,7 +120,7 @@ python3 /path/to/patched-harbor/miles_agent_server.py \
 
 ## 5. Launching Online GRPO Training
 
-Before running `ray start` on cluster nodes, ensure `PYTHONPATH=/path/to/origent/training/rl`, `AGENT_SERVER_URLS` (or `AGENT_SERVER_URLS_BY_NODE`), and `AGENT_TRIAL_TIMEOUT=14400` are present in the Ray worker environment (trainer workers receive `CUDA_DEVICE_MAX_CONNECTIONS=1` automatically via `--train-env-vars`). Once the Ray cluster (8 × 8 H100 GPUs) and Harbor agent servers are running:
+Before running `ray start` on cluster nodes, ensure `PYTHONPATH=/path/to/origent/training/rl`, `AGENT_SERVER_URLS` (required for the public `OriGent-RL-Data/train.jsonl`, which omits internal `sandbox_node` tags; add `AGENT_SERVER_URLS_BY_NODE` only if custom prompts pin `metadata.sandbox_node`), and `AGENT_TRIAL_TIMEOUT=14400` are present in the Ray worker environment (trainer workers receive `CUDA_DEVICE_MAX_CONNECTIONS=1` automatically via `--train-env-vars`). Once the Ray cluster (8 × 8 H100 GPUs) and Harbor agent servers are running:
 
 ```bash
 export MILES_DIR=/path/to/patched-miles

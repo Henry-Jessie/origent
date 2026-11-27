@@ -12,7 +12,7 @@ All Qwen3.6-35B-A3B / OriGent evaluations use **OpenCode `1.18.22`** inside Harb
 
 | Parameter | Value |
 | --- | --- |
-| Agent Framework | OpenCode `1.18.22` (`evaluation/harbor_preinstalled_opencode.py`) |
+| Agent Framework | OpenCode `1.18.22` (Harbor `opencode` via `run_hwe_eval.py`, or `evaluation/harbor_preinstalled_opencode.py:PreinstalledOpenCode` for offline Harbor CLI jobs) |
 | Context Window | `262,144` tokens |
 | Max Generated Tokens / Turn | `65,536` tokens |
 | Compaction | `auto: true`, `prune: false`, `reserved: 73,728` (triggers at `188,416` tokens) |
@@ -30,8 +30,8 @@ Serve any Hugging Face OriGent checkpoint (`OriGent-SFT` or `OriGent-RL`) on 8 �
 
 ```bash
 python3 -m sglang.launch_server \
-  --model-path /path/to/OriGent-RL-35B-A3B \
-  --served-model-name origent-35b-a3b \
+  --model-path henryen/OriGent-RL \
+  --served-model-name origent-rl \
   --host 0.0.0.0 \
   --port 8000 \
   --tp-size 8 \
@@ -71,21 +71,24 @@ python3 evaluation/run_hwe_eval.py \
   --prompt-data /path/to/eval_prompts.jsonl \
   --output-dir ./eval_out \
   --model origent-rl \
-  --model-urls http://127.0.0.1:8000/v1 \
+  --model-urls http://<gpu-host-ip>:8000/v1 \
   --agent-servers-by-node '{"node0": "http://127.0.0.1:18080"}' \
   --agent-config evaluation/configs/harbor_agent_profile.example.json \
   --concurrency 16
 ```
 
+> Note: `--model-urls` is injected as `OPENAI_BASE_URL` inside the task container, so pass a host IP reachable from the container network (not `127.0.0.1` when using bridge-networked Docker). When using Harbor's built-in `opencode` agent on Docker, either pre-install OpenCode `1.18.22` in the image or allow setup-phase installation before task execution; on `crun`, OpenCode is bind-mounted offline from `ORIGENT_WORK_ROOT`.
+
 Each line of `--prompt-data` is a JSON object with `metadata.instance_id`, `metadata.sandbox_node`, and any task metadata passed to `miles_agent_server.py`. Pass `--model-urls-file` (reloaded before each trajectory) or `--model-balancer` (`evaluation/hwe_eval_balancer.py` on Ray) when load-balancing across multiple SGLang servers.
 
 ### C. Daemonless `crun` Backend (`evaluation/tmax_runtime/`)
 
-For 20–32+ concurrent sandboxes per node without Docker daemon contention, `evaluation/tmax_runtime/harbor_crun_environment.py` (`CrunHarborEnvironment`) runs tasks directly from our OCI image archive via `umoci` + rootless `crun`:
-- Export `PYTHONPATH="/path/to/origent/evaluation:${PYTHONPATH:-}"` (add `/path/to/origent/training/rl/cpu_runtime` as well when using `GuardedCaseEnvironment`).
-- Set `HARBOR_ENV_IMPORT_PATH="tmax_runtime.harbor_crun_environment:CrunHarborEnvironment"` (or `guarded_case_runtime:GuardedCaseEnvironment` with memory limits; see [rl-training.md](rl-training.md)).
+For 20–32+ concurrent sandboxes per node without Docker daemon contention, `evaluation/tmax_runtime/harbor_crun_environment.py` (`CrunHarborEnvironment`) and `training/rl/cpu_runtime/` (`DynamicCaseEnvironment` / `GuardedCaseEnvironment`) run tasks directly from our OCI image archive via `umoci` + `crun`:
+- Export `PYTHONPATH="/path/to/origent/training/rl/cpu_runtime:/path/to/origent/evaluation:${PYTHONPATH:-}"` (`harbor-eval-artifacts.patch` imports `sandbox_memory_guard` from `cpu_runtime`).
+- Set `HARBOR_ENV_IMPORT_PATH="guarded_case_runtime:GuardedCaseEnvironment"` (or `case_runtime:DynamicCaseEnvironment` without cgroup memory enforcement; both honor per-task 6-hour timeouts via `task.toml`, whereas raw `CrunHarborEnvironment` defaults to `7200s`).
 - Set `ORIGENT_WORK_ROOT` with OpenCode `1.18.22` staged at `sandbox/agent_runtime/opencode-1.18.22/bin/opencode` and `sandbox/agent_runtime/opencode-1.18.22/models.json`.
-- Set `ORIGENT_OCI_ROOT` to your local OCI archive directory (supports both root `index.json` archives and `<root>/cache/oci` caches) and `ORIGENT_OCI_LOCAL_ROOT` to fast node-local NVMe for reflinked bundles.
+- Set `ORIGENT_OCI_ROOT` to your local OCI archive directory (supports both root `index.json` archives and `<root>/cache/oci` caches), set `ORIGENT_OCI_LOCAL_ROOT` to fast node-local NVMe for reflinked bundles, and create `<ORIGENT_OCI_LOCAL_ROOT>/unpack-limit` (e.g., `echo 4 > /tmp/origent-oci-local/unpack-limit`).
+- Note that `crun` runs in host mount/PID/UTS/IPC namespaces (`--no-new-keyring`) so standard root/unshare container privileges are required, and `network_mode: none` blocks external socket families (`AF_INET` / `AF_INET6`) via seccomp while retaining host loopback only when network access is explicitly enabled.
 - Set `ORIGENT_OCI_PROXY` if registry pulls require an HTTP proxy.
 
 ---

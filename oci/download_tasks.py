@@ -3,7 +3,7 @@
 
 Example:
   python3 oci/download_tasks.py \
-    --repo-id <HF_ORG>/OriGent-RL-Data \
+    --repo-id henryen/OriGent-RL-Data \
     --output-dir ./OriGent-RL-Data \
     --allow-pattern "tasks/verilator__verilator-*" \
     --allow-pattern instance_to_image.tsv \
@@ -24,7 +24,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--repo-id",
         required=True,
-        help="Hugging Face dataset repository ID (e.g., <HF_ORG>/OriGent-RL-Data).",
+        help="Hugging Face dataset repository ID (e.g., henryen/OriGent-RL-Data).",
     )
     parser.add_argument(
         "--output-dir",

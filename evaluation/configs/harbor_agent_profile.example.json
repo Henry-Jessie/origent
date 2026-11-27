@@ -1,8 +1,8 @@
 {
-  "model_name": "origent/origent-35b-a3b",
-  "version": "1.18.22",
+  "model_name": "origent/origent-rl",
   "env": {},
   "kwargs": {
+    "version": "1.18.22",
     "opencode_config": {
       "$schema": "https://opencode.ai/config.json",
       "provider": {
@@ -14,9 +14,12 @@
             "apiKey": "{env:OPENAI_API_KEY}"
           },
           "models": {
-            "origent-35b-a3b": {
-              "name": "OriGent-35B-A3B",
+            "origent-rl": {
+              "name": "OriGent-RL",
               "reasoning": true,
+              "interleaved": {
+                "field": "reasoning_content"
+              },
               "tool_call": true,
               "limit": {
                 "context": 262144,
@@ -26,6 +29,7 @@
               "options": {
                 "temperature": 1.0,
                 "top_p": 1.0,
+                "top_k": -1,
                 "max_tokens": 65536
               }
             }

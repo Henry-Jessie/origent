@@ -1,7 +1,7 @@
 """MiMo's per-generation token repetition detector.
 
 Adapted from XiaomiMiMo/uni-agent c63e0b01, uni_agent/framework/framework.py.
-Apache-2.0; license: licenses/uni-agent-APACHE-2.0.txt.
+Licensed under Apache-2.0 (see repository LICENSE).
 Default thresholds and detection rule are retained. Single-token n-grams use
 their token values directly; unrelated framework code is omitted.
 """

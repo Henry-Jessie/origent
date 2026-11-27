@@ -11,8 +11,8 @@ Examples:
   # Filter images by regex on tag name
   python3 oci/oci_images.py list /path/to/OriGent-RL-Data/images --filter '^origent-rl:9e7e'
 
-  # Verify blob digests and manifest integrity
-  python3 oci/oci_images.py verify /path/to/OriGent-RL-Data/images --workers 8
+  # Verify blob SHA-256 digests and manifest integrity
+  python3 oci/oci_images.py verify /path/to/OriGent-RL-Data/images --check-digests --workers 8
 
   # Restore specific image tags into local Docker (streams zstd -> docker load)
   python3 oci/oci_images.py restore /path/to/OriGent-RL-Data/images \

@@ -7,6 +7,9 @@
 **Post-Training Hardware Engineering Agents through Scalable Environment Synthesis**
 
 <p>
+  <a href="https://arxiv.org/abs/XXXX.XXXXX">arXiv</a> ·
+  <a href="https://henry-jessie.github.io/origent">Website</a> ·
+  <a href="https://huggingface.co/henryen">Hugging Face</a> ·
   <a href="#models-and-data">Models &amp; Data</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="docs/environment-synthesis.md">Environment Synthesis</a> ·
@@ -71,10 +74,10 @@ Model weights, datasets, and deduplicated OCI container images are hosted on Hug
 
 | Repository | Type | Contents | Format | Size |
 | --- | --- | --- | --- | ---: |
-| **OriGent-RL** | Model | Qwen3.6-35B-A3B after SFT and 51 GRPO updates | HF BF16 (34 × 2 GiB shards) | 67 GB |
-| **OriGent-SFT** | Model | Qwen3.6-35B-A3B after long-context SFT | HF BF16 (34 × 2 GiB shards) | 67 GB |
-| **OriGent-SFT-Data** | Dataset | 8,447 sanitized trajectories (9,060 segments, 61 repos) + 8,861 Harbor tasks (62 repos) | 17 JSONL shards (`trajectories/`) + Harbor v1.3 (`tasks/`) | 3.7 GB |
-| **OriGent-RL-Data** | Dataset | 2,163 Harbor tasks (23 repos) + 2,159 deduplicated container images (9,218 blobs) | Harbor v1.3 (`tasks/`) + OCI 1.1 `tar+zstd` (`images/`) | 707 GiB |
+| [**OriGent-RL**](https://huggingface.co/henryen/OriGent-RL) | Model | Qwen3.6-35B-A3B after SFT and 51 GRPO updates | HF BF16 (34 × 2 GiB shards) | 67 GiB |
+| [**OriGent-SFT**](https://huggingface.co/henryen/OriGent-SFT) | Model | Qwen3.6-35B-A3B after long-context SFT | HF BF16 (34 × 2 GiB shards) | 67 GiB |
+| [**OriGent-SFT-Data**](https://huggingface.co/datasets/henryen/OriGent-SFT-Data) | Dataset | 8,447 sanitized trajectories (9,060 segments, 61 repos) + 8,861 Harbor tasks (62 repos) | 17 JSONL shards (`trajectories/`) + Harbor v1.3 (`tasks/`) | 3.5 GiB |
+| [**OriGent-RL-Data**](https://huggingface.co/datasets/henryen/OriGent-RL-Data) | Dataset | 2,163 Harbor tasks (23 repos) + 2,159 deduplicated container images (9,218 blobs) | Harbor v1.3 (`tasks/`) + OCI 1.1 `tar+zstd` (`images/`) | 707 GiB |
 
 See [docs/datasets-and-oci.md](docs/datasets-and-oci.md) for exact schemas, sanitization guarantees, and image restoration commands.
 
@@ -123,7 +126,7 @@ origent/
 We recommend [uv](https://docs.astral.sh/uv/) to create and manage the Python environment:
 
 ```bash
-git clone <REPO_URL> origent
+git clone https://github.com/Henry-Jessie/origent.git origent
 cd origent
 uv venv
 source .venv/bin/activate
@@ -139,7 +142,7 @@ uv pip install -e ".[rl]"    # Online RL runtime dependencies
 System prerequisites by stage:
 - **Environment synthesis & Docker restore**: Python >= 3.10, `uv`, Docker Engine, `git`, `zstd`, and Codex CLI (for automated agent stages).
 - **SFT / Online RL training**: Multi-node NVIDIA H100 80GB cluster, Ray, pinned `miles` + `Megatron-LM` + `sglang` (see [docs/sft-training.md](docs/sft-training.md) and [docs/rl-training.md](docs/rl-training.md)).
-- **High-concurrency evaluation / RL rollouts**: Either Docker or daemonless `crun` + `skopeo` + `umoci` + OpenCode `1.18.22` (see [docs/evaluation.md](docs/evaluation.md)).
+- **High-concurrency evaluation / RL rollouts**: Python >= 3.12 (required by `harbor`), Docker or `crun` + `skopeo` + `umoci`, and OpenCode `1.18.22` (see [docs/evaluation.md](docs/evaluation.md)).
 
 ### 2. Render and Build a Hardware Repository Environment
 
@@ -164,7 +167,7 @@ The RL tasks come from 23 repositories (listed in [docs/repositories.md](docs/re
 
 ```bash
 python3 oci/download_tasks.py \
-  --repo-id <HF_ORG>/OriGent-RL-Data \
+  --repo-id henryen/OriGent-RL-Data \
   --output-dir ./OriGent-RL-Data \
   --allow-pattern "tasks/verilator__verilator-*" \
   --allow-pattern instance_to_image.tsv
@@ -182,7 +185,7 @@ python3 oci/oci_images.py restore /path/to/OriGent-RL-Data/images \
   --refs-file verilator-refs.txt
 ```
 
-The SFT tasks in `OriGent-SFT-Data` ship without images; build them from the repository profiles as in step 2. Two of them are bundled under `examples/tasks/` (`antonblanchard__microwatt-pr-101` and `chipsalliance__chisel-pr-1033`) for inspection.
+The SFT tasks in `OriGent-SFT-Data` ship without images; build them from the repository profiles as in step 2 (because rebuilding creates a fresh baseline Git commit Timestamp/SHA at `/opt/repoenv/base_commit.txt`, copy that SHA into the task's `tests/baseline_head.txt` before running its Harbor verifier). Two SFT tasks are bundled under `examples/tasks/` (`antonblanchard__microwatt-pr-101` and `chipsalliance__chisel-pr-1033`) for inspection.
 
 ### 4. Run Post-Training or Evaluation
 
@@ -210,9 +213,11 @@ This repository is licensed under the [Apache License 2.0](LICENSE). Individual 
 ## Citation
 
 ```bibtex
-@misc{cui2026origent,
-  title  = {OriGent: Post-Training Hardware Engineering Agents through Scalable Environment Synthesis},
-  author = {Fan Cui and Kexing Zhou and Youwei Zhuo},
-  year   = {2026}
+@article{cui2026origent,
+  title   = {OriGent: Post-Training Hardware Engineering Agents through Scalable Environment Synthesis},
+  author  = {Fan Cui and Kexing Zhou and Youwei Zhuo},
+  journal = {arXiv preprint arXiv:XXXX.XXXXX},
+  year    = {2026},
+  url     = {https://arxiv.org/abs/XXXX.XXXXX}
 }
 ```

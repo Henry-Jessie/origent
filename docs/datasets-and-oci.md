@@ -10,8 +10,8 @@ OriGent distributes its large data artifacts — **sanitized SFT trajectories**,
 
 | Subset | Path | Scale | Format / Size |
 | --- | --- | --- | --- |
-| **Teacher Trajectories** | `trajectories/train-*.jsonl` | 8,447 tasks / 9,060 segments / 475,755 supervised turns (61 repos) | 17 JSONL shards, 3.4 GB |
-| **Harbor Tasks & Tests** | `tasks/<instance_id>/`, `tasks.jsonl` | 8,861 verified tasks (62 repos, 8,837 unique images) | Harbor v1.3, 325 MB |
+| **Teacher Trajectories** | `trajectories/train-*.jsonl` | 8,447 tasks / 9,060 segments / 475,755 assistant turns (435,966 after 8K mask; 61 repos) | 17 JSONL shards, 3.2 GiB |
+| **Harbor Tasks & Tests** | `tasks/<instance_id>/`, `tasks.jsonl` | 8,861 verified tasks (62 repos, 8,837 unique images) | Harbor v1.3, 325 MiB |
 
 Every retained trajectory is synthesized with DeepSeek-V4.1 Flash inside OpenCode `1.18.22` and passes both `target.sh` and `regression.sh` with `<= 300` assistant turns, `< 2` compactions, and no external network access.
 
@@ -40,9 +40,9 @@ Each line in `trajectories/train-XXXXX-of-00017.jsonl` is one training segment:
   "tools": [ ... ],
   "metadata": {
     "instance_id": "antonblanchard__microwatt-pr-101",
-    "segment_id": "antonblanchard__microwatt-pr-101#seg0",
+    "segment_id": "antonblanchard__microwatt-pr-101::compact-1",
     "segment_index": 0,
-    "segment_count": 1,
+    "segment_count": 2,
     "repo": "antonblanchard/microwatt",
     "number": 101,
     "base_commit": "<40-hex-sha>",
@@ -92,7 +92,7 @@ Use `oci/download_tasks.py` to fetch Harbor task directories from Hugging Face D
 ```bash
 # Download RL task definitions for one RL repository (e.g., verilator) plus the image map
 python3 oci/download_tasks.py \
-  --repo-id <HF_ORG>/OriGent-RL-Data \
+  --repo-id henryen/OriGent-RL-Data \
   --output-dir ./OriGent-RL-Data \
   --allow-pattern "tasks/verilator__verilator-*" \
   --allow-pattern instance_to_image.tsv
@@ -102,7 +102,7 @@ If your restored container images use local tags or a private registry prefix, p
 
 ```bash
 python3 oci/download_tasks.py \
-  --repo-id <HF_ORG>/OriGent-RL-Data \
+  --repo-id henryen/OriGent-RL-Data \
   --output-dir ./OriGent-RL-Data \
   --allow-pattern "tasks/*" \
   --allow-pattern instance_to_image.tsv \
@@ -110,7 +110,7 @@ python3 oci/download_tasks.py \
   --image-map ./OriGent-RL-Data/instance_to_image.tsv
 ```
 
-Two complete, ready-to-inspect Harbor tasks (from the SFT pool) are included directly in this repo under `examples/tasks/`.
+Two complete, ready-to-inspect Harbor tasks (from the SFT pool) are included directly in this repo under `examples/tasks/`. When rebuilding SFT task images from repository templates (which generates a fresh baseline Git commit SHA at `/opt/repoenv/base_commit.txt`), copy `/opt/repoenv/base_commit.txt` into `tests/baseline_head.txt` before running the Harbor verifier on downloaded `OriGent-SFT-Data/tasks/` directories.
 
 ---
 
@@ -156,4 +156,4 @@ python3 oci/oci_images.py restore /path/to/OriGent-RL-Data/images --all
 
 ### Using OCI Archives Without Docker (`crun` Backend)
 
-On multi-node HPC/GPU clusters where Docker daemon privileges or overlayfs overhead become bottlenecks, OriGent runs tasks directly from OCI layouts via `skopeo` + `umoci` + rootless `crun` (`evaluation/tmax_runtime/`). See [rl-training.md](rl-training.md) and [evaluation.md](evaluation.md).
+On multi-node HPC/GPU clusters where Docker daemon privileges or overlayfs overhead become bottlenecks, OriGent runs tasks directly from OCI layouts via `skopeo` + `umoci` + `crun` (`evaluation/tmax_runtime/` and `training/rl/cpu_runtime/`). See [rl-training.md](rl-training.md) and [evaluation.md](evaluation.md).

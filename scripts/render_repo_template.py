@@ -28,7 +28,7 @@ def main() -> int:
     parser.add_argument(
         "--template",
         required=True,
-        help="Import path, for example harness.repos.c.zephyr:template.",
+        help="Import path, for example harness.repos.cpp.circt:template.",
     )
     parser.add_argument("--profile", required=True)
     parser.add_argument("--output-dir", required=True, type=Path)

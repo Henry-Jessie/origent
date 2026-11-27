@@ -18,7 +18,7 @@ To ensure that SFT, online RL, and evaluation measure generalization to unseen h
 
 | Split | Repositories | Synthesized Pool | Training / Eval Set | Purpose |
 | --- | ---: | ---: | ---: | --- |
-| **SFT** | 67 | 10,058 tasks | 8,447 tasks (9,060 segments; 8,861 Harbor tasks released) | Behavioral cloning of multi-turn tool use, debugging, and compaction |
+| **SFT** | 67 | 10,058 tasks | 8,444 trained tasks (9,664 segments; 8,447 trajectories & 8,861 Harbor tasks released) | Behavioral cloning of multi-turn tool use, debugging, and compaction |
 | **RL** | 23 | 8,199 tasks | 2,163 screened tasks (2,159 unique images) | Online GRPO against real simulator & compiler verifiers |
 | **HWE-Bench** | 6 | — | 417 benchmark tasks | Held-out hardware evaluation (`ibex`, `cva6`, `caliptra-rtl`, `rocket-chip`, `XiangShan`, `opentitan`) |
 

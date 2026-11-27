@@ -4,7 +4,11 @@ set -uo pipefail
 mkdir -p /logs/verifier
 reward=0
 workdir=/workspace/chisel
-baseline=$(cat /tests/baseline_head.txt)
+if [[ -s /opt/repoenv/base_commit.txt ]]; then
+  baseline=$(cat /opt/repoenv/base_commit.txt)
+else
+  baseline=$(cat /tests/baseline_head.txt)
+fi
 
 cd "$workdir" || {
   echo "missing workdir: $workdir" > /logs/verifier/target.log
