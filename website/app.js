@@ -826,93 +826,19 @@
   }
 
   /* =========================================================
-     7. Code Snippets & Copy Buttons
+     7. BibTeX Copy Button
      ========================================================= */
-  const SNIPPETS = {
-    sglang: `python3 -m sglang.launch_server \\
-  --model-path henryen/OriGent-RL \\
-  --served-model-name origent-rl \\
-  --tp 4 \\
-  --context-length 262144 \\
-  --reasoning-parser qwen3 \\
-  --tool-call-parser qwen3_coder \\
-  --host 0.0.0.0 \\
-  --port 30000`,
-    vllm: `vllm serve henryen/OriGent-RL \\
-  --served-model-name origent-rl \\
-  --tensor-parallel-size 4 \\
-  --max-model-len 262144 \\
-  --reasoning-parser qwen3 \\
-  --enable-auto-tool-choice \\
-  --tool-call-parser qwen3_coder \\
-  --host 0.0.0.0 \\
-  --port 30000`,
-    sft: `# 1. Convert OriGent-SFT-Data shards into Miles canonical SFT inputs (8K reasoning mask, 256K window)
-python3 training/sft/render_v3_sft_tokens.py \\
-  --input /path/to/OriGent-SFT-Data/trajectories \\
-  --tokenizer /path/to/Qwen3.6-35B-A3B \\
-  --output-dir ./train_data \\
-  --max-reasoning-tokens 8192 \\
-  --max-seq-len 262144 \\
-  --workers 16
-
-# 2. Launch 3-epoch Miles SFT on 8x8 H100 (849 updates on public interaction shards)
-export MILES_DIR=/path/to/patched-miles
-export HF_CKPT=/path/to/Qwen3.6-35B-A3B
-export TORCH_DIST_CKPT=/path/to/Qwen3.6-35B-A3B_torch_dist
-export TRAIN_DATA=./train_data/train.jsonl
-export RUN_DIR=./runs/origent-sft
-export NUM_ROLLOUT=849
-bash training/sft/recipes/train_sft_qwen36_35ba3b.sh`,
-    rl: `# 1. Restore RL container images from OriGent-RL-Data/images (OCI 1.1 zstd layout)
-python3 oci/oci_images.py restore /path/to/OriGent-RL-Data/images --all
-
-# 2. Start patched Harbor agent servers on CPU nodes (keep 3h agent / 1h verifier timeouts)
-export PYTHONPATH="/path/to/origent/training/rl/cpu_runtime:/path/to/origent/evaluation"
-export HARBOR_TASKS_DIR="/path/to/OriGent-RL-Data/tasks"
-export HARBOR_TIMEOUT_MULTIPLIER=1.0
-export HARBOR_VERIFIER_TIMEOUT_SEC=3600
-export HARBOR_DISABLE_DOCKER_PRUNE=1
-python3 /path/to/patched-harbor/miles_agent_server.py --host 0.0.0.0 --port 18080 --max-concurrent 32 --agent-timeout 10800
-
-# 3. Launch 51-update synchronous online GRPO on 8x8 H100 (TITO + R3 + MoE Router Freeze)
-export MILES_DIR=/path/to/patched-miles
-export HF_INIT_CKPT=/path/to/origent-sft-hf
-export SFT_TORCH_DIST_CKPT=/path/to/origent-sft-dcp
-export PROMPT_DATA="/path/to/OriGent-RL-Data/train.jsonl"
-export RUN_DIR=./runs/origent-rl-grpo
-export NUM_ROLLOUT=51
-export AGENT_SERVER_URLS="http://node0:18080,http://node1:18080"
-bash training/rl/recipes/train_rl_grpo_qwen36_35ba3b.sh`,
-    bibtex: `@article{cui2026origent,
-  title   = {OriGent: Post-Training Hardware Engineering Agents through Scalable Environment Synthesis},
-  author  = {Fan Cui and Kexing Zhou and Youwei Zhuo},
-  journal = {arXiv preprint arXiv:2611.38637},
-  year    = {2026},
-  url     = {https://arxiv.org/abs/2611.38637}
-}`,
-  };
-
-  function setupCodeTabs() {
-    const codeEl = document.getElementById("quickstart-code");
-    const tabs = document.querySelectorAll(".code-tab");
-    const copyBtn = document.getElementById("copy-code-btn");
-    let activeKey = "sglang";
-
-    function renderCode(k) {
-      activeKey = k;
-      codeEl.textContent = SNIPPETS[k];
-      tabs.forEach((b) => b.classList.toggle("active", b.dataset.tab === k));
-    }
-
-    tabs.forEach((b) => b.addEventListener("click", () => renderCode(b.dataset.tab)));
-    copyBtn.addEventListener("click", () => {
-      navigator.clipboard?.writeText(SNIPPETS[activeKey]).then(() => {
-        copyBtn.textContent = "Copied!";
-        setTimeout(() => (copyBtn.textContent = "Copy"), 1500);
+  function setupCopyBibtex() {
+    const bibBtn = document.getElementById("copy-bibtex-btn");
+    const bibEl = document.getElementById("bibtex-code");
+    if (bibBtn && bibEl) {
+      bibBtn.addEventListener("click", () => {
+        navigator.clipboard?.writeText(bibEl.textContent).then(() => {
+          bibBtn.textContent = "Copied!";
+          setTimeout(() => (bibBtn.textContent = "Copy"), 1500);
+        });
       });
-    });
-    renderCode("sglang");
+    }
   }
 
   /* =========================================================
@@ -956,5 +882,5 @@ bash training/rl/recipes/train_rl_grpo_qwen36_35ba3b.sh`,
   renderEpochSeries();
   renderRlTelemetry();
   renderSftCharts();
-  setupCodeTabs();
+  setupCopyBibtex();
 })();

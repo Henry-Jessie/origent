@@ -7,9 +7,13 @@
 **Post-Training Hardware Engineering Agents through Scalable Environment Synthesis**
 
 <p>
-  <a href="https://arxiv.org/abs/2611.38637">arXiv</a> ·
-  <a href="https://henry-jessie.github.io/origent">Website</a> ·
-  <a href="https://huggingface.co/henryen">Hugging Face</a> ·
+  <a href="https://arxiv.org/abs/2611.38637"><img alt="arXiv" src="https://img.shields.io/badge/arXiv-2611.38637-b31b1b?logo=arxiv&logoColor=white"></a>
+  <a href="https://henry-jessie.github.io/origent/"><img alt="Project Website" src="https://img.shields.io/badge/Project-Website-164f36?logo=githubpages&logoColor=white"></a>
+  <a href="https://huggingface.co/collections/henryen/origent"><img alt="Hugging Face" src="https://img.shields.io/badge/Hugging%20Face-Models%20%26%20Data-2b3137?logo=huggingface&logoColor=FFD21E"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-4a5157"></a>
+</p>
+
+<p>
   <a href="#models-and-data">Models &amp; Data</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="docs/environment-synthesis.md">Environment Synthesis</a> ·
