@@ -7,7 +7,7 @@
 **Post-Training Hardware Engineering Agents through Scalable Environment Synthesis**
 
 <p>
-  <a href="https://arxiv.org/abs/XXXX.XXXXX">arXiv</a> ·
+  <a href="https://arxiv.org/abs/2611.38637">arXiv</a> ·
   <a href="https://henry-jessie.github.io/origent">Website</a> ·
   <a href="https://huggingface.co/henryen">Hugging Face</a> ·
   <a href="#models-and-data">Models &amp; Data</a> ·
@@ -216,8 +216,8 @@ This repository is licensed under the [Apache License 2.0](LICENSE). Individual 
 @article{cui2026origent,
   title   = {OriGent: Post-Training Hardware Engineering Agents through Scalable Environment Synthesis},
   author  = {Fan Cui and Kexing Zhou and Youwei Zhuo},
-  journal = {arXiv preprint arXiv:XXXX.XXXXX},
+  journal = {arXiv preprint arXiv:2611.38637},
   year    = {2026},
-  url     = {https://arxiv.org/abs/XXXX.XXXXX}
+  url     = {https://arxiv.org/abs/2611.38637}
 }
 ```

@@ -887,9 +887,9 @@ bash training/rl/recipes/train_rl_grpo_qwen36_35ba3b.sh`,
     bibtex: `@article{cui2026origent,
   title   = {OriGent: Post-Training Hardware Engineering Agents through Scalable Environment Synthesis},
   author  = {Fan Cui and Kexing Zhou and Youwei Zhuo},
-  journal = {arXiv preprint arXiv:XXXX.XXXXX},
+  journal = {arXiv preprint arXiv:2611.38637},
   year    = {2026},
-  url     = {https://arxiv.org/abs/XXXX.XXXXX}
+  url     = {https://arxiv.org/abs/2611.38637}
 }`,
   };
 
